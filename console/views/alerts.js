@@ -172,7 +172,7 @@ function secret(value, { name = "", ph = "", shown = false } = {}) {
 
 function setup(kind = "slack", { shown = false } = {}) {
   if (kind === "telegram") {
-    const body = html`<div class="stack">${field("Bot token", secret("7301234567:AAExampleExampleExampleExample0123", { name: "token", ph: "123456:ABC…", shown }), { help: "From @BotFather. Kept in Hangar's private state and shown masked from now on." })}${field("Chat id", input("5123456789", { name: "chat", ph: "-100123456 or @channel" }))}
+    const body = html`<div class="stack">${field("Bot token", secret("123456:example-not-a-real-token", { name: "token", ph: "123456:ABC…", shown }), { help: "From @BotFather. Kept in Hangar's private state and shown masked from now on." })}${field("Chat id", input("5123456789", { name: "chat", ph: "-100123456 or @channel" }))}
       <div><b>Kinds to send</b></div><div class="grid two">${KINDS.map(([k, l]) => check(html`${l} <span class="muted mono">${k}</span>`, k !== "learning"))}</div>
       ${alert("What Telegram will see.", "Only Hangar's own words: the automation's id, what happened, and a link to this app. A held alert tells the chat that an automation was flagged.", "info")}</div>`;
     dialog("Send alerts to Telegram", body, dialogActions("Save and send a test", { icon: "check" }), { icon: "bell", wide: true });
