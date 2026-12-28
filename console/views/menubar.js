@@ -87,11 +87,11 @@ function cardFor(k) {
     <div class="muted">Needs macOS 13 or later and Apple's Command Line Tools: it is built on this Mac. If they are missing, the command says: ${mono("xcode-select --install")}, then run it again.</div></div>`, note: "Hangar never installs it on its own." });
   const old = k === "old";
   const hot = k === "off" ? "off" : k === "bad" ? "ctrl+alt+hh" : HOTKEY;
-  return card({ icon: "terminal", title: "Menu bar app", aside: old ? "older than Hangar" : "installed", right: btn("Remove", { cls: "sm", icon: "x" }), body: html`<div class="pad stack">
+  return card({ icon: "terminal", title: "Menu bar app", aside: old ? "older than Hangar" : "installed", body: html`<div class="pad stack">
     ${old ? alert("The app is older than Hangar.", html`It is 0.0.9 and Hangar is 0.1.0. It still works, but run ${mono("hangar app install")} again to update it.`, "warn") : ""}
     ${grid(3, [kv("Version", old ? "0.0.9" : "0.1.0", old ? "Hangar is 0.1.0" : "same as Hangar"), kv("Last seen", "12 s ago", "connected"), kv("Capture hotkey", k === "off" ? "off" : HOTKEY, k === "off" ? "turned off" : "Control-Option-H")])}
     ${common(hot, { err: k === "bad" ? "Not a hotkey: use ⌘, ⌃ or ⌥ with a letter, a digit, space or F1 to F20, for example ctrl+option+h." : "" })}
-    </div>`, note: html`Start Hangar at login is in the app's own menu: macOS keeps that setting. ${lnk("What the app can and cannot do", "#")}` });
+    </div>`, note: html`Start Hangar at login is in the app's own menu: macOS keeps that setting. To remove the app, run ${mono("hangar app remove")}. ${lnk("What the app can and cannot do", "#")}` });
 }
 const SESSION = ["Menu bar app", "16 Dec", "now", html`<span class="muted">counts, capture and pause only</span>`];
 
