@@ -8,6 +8,7 @@ const SOURCES = {
   "review-history": [["folder", "~/pr-checks", true], ["file", "~/pr-checks/NOTES.md", true]],
   "lumen-list": [["url", "https://lists.example.org/archive?dev@lists.example.org", null]],
   "release-docs": [["gdoc", "Google Doc demo-release-process · via gdrive", null], ["gdrive", "Drive folder demo-runbooks · via gdrive", null]],
+  "product-notes": [["notion", "page 1f2e3d4c… via notion", null], ["notion", "page 9a8b7c6d… and the pages under it via notion", null]],
   "team-wiki": [["confluence", "page 5767522 on example.atlassian.net · via atlassian", null], ["confluence", "page 5767501 and the pages under it on example.atlassian.net · via atlassian", null]],
 };
 
@@ -126,7 +127,7 @@ function deriveConfirm() {
     dialogActions("Derive", { icon: "sparkle" }), { icon: "sparkle" });
 }
 
-function page(sel, opts = {}) {
+export function page(sel, opts = {}) {
   const { packs = KNOWLEDGE, missing = false, refreshed = false, tags = [], tagEdit = null } = opts;
   const shown = withTags(packs, tags);
   const k = packs.find((x) => x.id === sel);
@@ -169,8 +170,9 @@ function page(sel, opts = {}) {
           : c === "more" ? html`<span class="warn">changed 08:00</span><div class="sub2">250 pages, 4 read · more than 250 pages under it: only the first 250 are indexed, nothing removed · $0.03</div>`
           : html`<span class="ok">changed 08:00</span><div class="sub2">12 pages, 2 read · skipped: 1 folders, 1 whiteboards · $0.02</div>`]);
   }
-  const remoteCard = opts.remote || d || c ? card({ icon: "refresh", title: "Remote sources", aside: "fetched by Hangar on Reindex and the pack's refresh", body: tbl(["Kind", "Where", "Last fetch"], remoteRows),
-    note: html`Hangar fetches a new or changed remote source only when you click Reindex; then on the pack's refresh, never at startup.${opts.remote ? " Pages: https only, never a private address, at most 2 MB, no redirects followed. GitHub folders are read with your GitHub login (gh), only the files that changed." : ""}${d ? " Google Docs and Drive folders are read through your Drive connector in Claude: Hangar allows only the exact reads it planned (one session per document), and refuses every other call before it runs. A Drive folder's documents are served at trust low: anyone who can add a file to it adds a document." : ""}${c ? " Confluence pages are read through your Atlassian connector in Claude: Hangar allows only the exact reads it planned (one session per page), and checks every answer came from the source's site. A page alone is read at each refresh to compare (Confluence gives no version for it); pages under a tree's root are read only when they changed. A tree's pages are served at trust low: anyone who can add a page under it adds a document." : ""}` }) : "";
+  if (opts.notion) remoteRows.push(...opts.notion);
+  const remoteCard = opts.remote || d || c || opts.notion ? card({ icon: "refresh", title: "Remote sources", aside: "fetched by Hangar on Reindex and the pack's refresh", body: tbl(["Kind", "Where", "Last fetch"], remoteRows),
+    note: html`Hangar fetches a new or changed remote source only when you click Reindex; then on the pack's refresh, never at startup.${opts.remote ? " Pages: https only, never a private address, at most 2 MB, no redirects followed. GitHub folders are read with your GitHub login (gh), only the files that changed." : ""}${d ? " Google Docs and Drive folders are read through your Drive connector in Claude: Hangar allows only the exact reads it planned (one session per document), and refuses every other call before it runs. A Drive folder's documents are served at trust low: anyone who can add a file to it adds a document." : ""}${opts.notion ? " Notion pages are read through your Notion connector in Claude: Hangar allows only the exact reads it planned (one session per page). Notion gives no list of changes, so a tree's pages are re-read in turn, 25 a refresh, and a change is seen within a few refreshes. A tree's pages are served at trust low: anyone who can add a page under it adds a document." : ""}${c ? " Confluence pages are read through your Atlassian connector in Claude: Hangar allows only the exact reads it planned (one session per page), and checks every answer came from the source's site. A page alone is read at each refresh to compare (Confluence gives no version for it); pages under a tree's root are read only when they changed. A tree's pages are served at trust low: anyone who can add a page under it adds a document." : ""}` }) : "";
   const sources = SOURCES[k.id].map(([kind, where, ok], i) => [kind, html`<span class="mono">${where}</span>`, missing && i === 0 ? html`<span class="bad">missing</span>` : ok == null ? "—" : html`<span class="ok">yes</span>`]);
   detail(html`
     ${dhead(html`${pill(k.stale ? "stale" : "fresh", k.stale ? "warn" : "ok")}${tag(`trust ${k.trust}`)}`, btn("Refresh now", { icon: "refresh" }), { href: "#", label: "Knowledge" })}

@@ -1,6 +1,6 @@
 import { view, layout, top, html, head, card, tbl, empty, pill, lnk, btn, alert, dialog, dialogActions, diff, fold } from "../mock.js";
 
-const ACTIONS = [
+export const ACTIONS = [
   { id: "list-reply", name: "Reply on the dev list", desc: "A reply in the thread through Gmail; Send waits a minute so you can undo.", kind: "agent", cmd: null, delivery: "Claude Code sends it through Gmail with mcp__claude_ai_Gmail__reply, or a draft with mcp__claude_ai_Gmail__create_draft; 60 s to undo", pol: { "pr-review": "approve", "issue-triage": "approve" }, contract: ["recipients only dev@lists.example.org", "links only to github.com, example.org, *.example.org", "at most 4000 characters", "never contains “(merging)”"] },
   { id: "github-comment", name: "Comment on a GitHub PR", desc: "Posts the body as a PR comment with gh.", kind: "command", cmd: "gh pr comment {target} --body {body}", pol: { "pr-review": "never", "issue-triage": "approve" }, contract: ["only for issue-triage", "no links"] },
   { id: "reply-by-hand", name: "Reply by hand", desc: "Anything you carry out yourself.", kind: "manual", cmd: null, pol: { "example-script": "approve" } },
@@ -20,7 +20,7 @@ function historyCard() {
   return fold("History", "changes made through Hangar to actions.yaml", html`${tbl(["By", "Change", "Since"], rows)}<div class="pad muted">Edits you make in an editor are not recorded here.</div>`, true);
 }
 
-function page(list = ACTIONS, learning = "", history = false) {
+export function page(list = ACTIONS, learning = "", history = false, extra = "") {
   top(["Govern", "Actions"]);
   layout("canvas").detail(html`
     ${head("Actions", [html`defined in <span class="mono">actions.yaml</span>`], "Automations never act outward themselves. They propose drafts naming one of these actions; each automation's permissions decide whether it runs automatically, waits for approval, or is refused. A contract is checked by Hangar on every draft: one that breaks it is refused, whatever the policy.")}
@@ -31,6 +31,7 @@ function page(list = ACTIONS, learning = "", history = false) {
       a.contract ? html`<span class="chipset">${a.contract.map((r) => html`<span class="chip">${r}</span>`)}</span>` : html`<span class="muted">none</span>`,
       html`<span class="chipset">${Object.entries(a.pol).map(([au, p]) => html`<span class="chip">${au}: <b class="${p === "auto" ? "warn" : ""}">${p}</b></span>${a.ap?.[au] ? html`<span class="ap-tag">${a.ap[au]}</span>` : ""}`)}</span>`,
     ])) }) : empty("No actions.", "Define outward actions in actions.yaml.", { icon: "send" })}
+    ${extra}
     ${learning ? learningCard(learning) : ""}
     ${history ? historyCard() : ""}`);
 }
