@@ -32,15 +32,15 @@ const note = (t, warn = false) => html`<div class="mi note${warn ? " warn" : ""}
 function menuLines(o) {
   const sep = raw("<hr>");
   const key = o.hotkeyOff ? "" : HOTKEY;
-  if (o.connecting) return html`${mi("Connecting to Hangar…", { dis: true })}${sep}${mi("Open Inbox", { dis: true })}${mi("Capture…", { dis: true, k: key })}${sep}${mi("Start Hangar at login", { ck: o.login !== false })}${mi("Change hotkey…")}${sep}${mi("Quit Hangar")}`;
-  if (o.stopped) return html`${mi("Hangar is not running", { dis: true })}${note("Your text is kept if you capture now.")}${sep}${mi("Start Hangar", { sel: true })}${mi("Capture…", { k: key })}${sep}${mi("Start Hangar at login", { ck: o.login !== false })}${mi("Change hotkey…")}${sep}${mi("Quit Hangar")}`;
-  if (o.notFound) return html`${mi("Hangar was not found", { dis: true })}${note(html`This app was built for another version. Run ${mono("hangar app install")} in a terminal.`, true)}${sep}${mi("Capture…", { dis: true, k: key })}${sep}${mi("Quit Hangar")}`;
-  if (o.refused) return html`${mi("Hangar is running", { dis: true })}${note(html`Not connected: Codex failed its safety check for the menu bar app. Verify Codex again in AI tools.`, true)}${sep}${mi("Open Inbox")}${mi("Capture…", { dis: true, k: key })}${sep}${mi("Start Hangar at login", { ck: o.login !== false })}${mi("Change hotkey…")}${sep}${mi("Quit Hangar")}`;
+  if (o.connecting) return html`${mi("Connecting to Hangar…", { dis: true })}${sep}${mi("Open Inbox", { dis: true })}${mi("Capture…", { dis: true, k: key })}${sep}${mi("Start Hangar at login", { ck: o.login !== false })}${mi("Change hotkey…")}${sep}${mi("Quit menu bar app")}`;
+  if (o.stopped) return html`${mi("Hangar is not running", { dis: true })}${note("Your text is kept if you capture now.")}${sep}${mi("Start Hangar", { sel: true })}${mi("Capture…", { k: key })}${sep}${mi("Start Hangar at login", { ck: o.login !== false })}${mi("Change hotkey…")}${sep}${mi("Quit menu bar app")}`;
+  if (o.notFound) return html`${mi("Hangar was not found", { dis: true })}${note(html`This app was built for another version. Run ${mono("hangar app install")} in a terminal.`, true)}${sep}${mi("Capture…", { dis: true, k: key })}${sep}${mi("Quit menu bar app")}`;
+  if (o.refused) return html`${mi("Hangar is running", { dis: true })}${note(html`Not connected: Codex failed its safety check for the menu bar app. Verify Codex again in AI tools.`, true)}${sep}${mi("Open Inbox")}${mi("Capture…", { dis: true, k: key })}${sep}${mi("Start Hangar at login", { ck: o.login !== false })}${mi("Change hotkey…")}${sep}${mi("Quit menu bar app")}`;
   const head1 = o.critical ? html`${mi(`${o.waiting} waiting, 1 critical`, { dis: true })}` : o.waiting ? mi(`${o.waiting} waiting for you`, { dis: true }) : mi("Nothing waiting", { dis: true });
   return html`${head1}${o.away ? note("You are away until Fri 18:00. Critical alerts still come through.") : ""}${o.hotkeyTaken ? note(html`${HOTKEY} is used by another app: change it in Settings.`, true) : ""}${sep}
     ${mi("Open Inbox", { sel: true, badge: o.waiting ? String(o.waiting) : "", crit: o.critical })}${mi("Capture…", { k: key })}${sep}
     ${o.paused ? mi("Resume everything") : mi("Pause everything")}${o.paused ? note("Schedules and event sources are paused. Manual runs still work.") : ""}${sep}
-    ${mi("Start Hangar at login", { ck: o.login !== false })}${mi("Change hotkey…")}${sep}${mi("Quit Hangar")}`;
+    ${mi("Start Hangar at login", { ck: o.login !== false })}${mi("Change hotkey…")}${sep}${mi("Quit menu bar app")}`;
 }
 
 function desk(o, inner = "") {
