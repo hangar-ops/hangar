@@ -6,7 +6,7 @@ import { view, layout, top, html, head, card, btn, tbl, lnk, checkRing, checkPil
 const PQ = (rec) => ({ kind: "problem", recommended: rec ? "fix" : null, reason: rec ? "Hangar has a fix: quote the value on line 9" : null,
   choices: [{ id: "open", label: "Open Health", effect: "Shows the problem with the rest of the checks; nothing changes.", widens: false },
     { id: "fix", label: "Fix…", effect: "Shows the exact change first and writes nothing until you agree.", widens: false }] });
-const row = (status, label, cat, det, fix = "") => html`<div class="check-row">${checkRing(status)}<span class="lab">${label}<small>${cat}</small></span><span class="det">${det}</span>${fix && status !== "pass" ? html`<span class="fix">Fix: <code>${fix}</code></span>` : ""}</div>`;
+export const row = (status, label, cat, det, fix = "") => html`<div class="check-row">${checkRing(status)}<span class="lab">${label}<small>${cat}</small></span><span class="det">${det}</span>${fix && status !== "pass" ? html`<span class="fix">Fix: <code>${fix}</code></span>` : ""}</div>`;
 const checks = (rows) => html`<div class="checks">${rows}</div>`;
 
 const appRows = (os = "macos") => [row("pass", "Claude Code", "app", `claude 2.3.1 at ${os === "linux" ? "/usr/local/bin" : "/opt/homebrew/bin"}/claude`), row("pass", "Free disk", "app", "212 GB free (warn below 10 GB)"), row("pass", "Home folder", "app", "~/Hangar is writable")];
@@ -18,7 +18,7 @@ const reportsFor = (os) => ({
   "example-script": ["pass", [row("pass", "Executor: sh", "executor", "/bin/sh")]],
 });
 
-function page({ allGood = false, problems = false, loading = false, checked = false, os = "macos" } = {}) {
+export function page({ allGood = false, problems = false, loading = false, checked = false, os = "macos", appRow = null } = {}) {
   const REPORTS = reportsFor(os);
   top(["Govern", "Health"]);
   const { detail } = layout("canvas");
@@ -32,7 +32,7 @@ function page({ allGood = false, problems = false, loading = false, checked = fa
       [html`<span class="mono">automations/release-notes/automation.yaml</span>`, html`mapping values are not allowed in this context at line 9 column 24 <span class="muted">(a value containing “: ” must be quoted, or written as a <code>></code> or <code>|</code> block)</span><div class="sub2 ok">Hangar can fix this: quote the value on line 9.</div>`, questionBlock(PQ(true), ["fix"], { compact: true })],
       [html`<span class="mono">automations/issue-triage/automation.yaml</span>`, html`mapping values are not allowed in this context at line 14 column 19`, questionBlock(PQ(false), ["fix"], { compact: true })]]),
       note: "Fix… shows the exact change before anything is written. Or fix the file yourself; Hangar reloads definitions on its own." }) : ""}
-    ${card({ icon: "server", title: "Hangar", right: checkPill("pass"), body: checks(appRows(os)) })}
+    ${card({ icon: "server", title: "Hangar", right: checkPill("pass"), body: checks(html`${appRows(os)}${appRow || ""}`) })}
     ${Object.entries(reports).sort(([, [a]], [, [b]]) => ["fail", "warn", "skip", "pass"].indexOf(a) - ["fail", "warn", "skip", "pass"].indexOf(b)).map(([id, [st, rows]]) => card({ icon: "bot", title: id, right: html`${checkPill(st)}${lnk("open", "#")}`, body: checks(rows) }))}`);
   if (checked) toasts([["Checked"]]);
 }
