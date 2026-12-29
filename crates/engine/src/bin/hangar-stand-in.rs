@@ -19,6 +19,7 @@
 //! - `ready_file`: when it exists, `say_ready` is printed instead of anything else.
 //! - `exit`: the exit status (default 0).
 //! - `args_file`: the arguments are written to it, joined by spaces.
+//! - `env_file`: its environment is written to it, one `NAME=value` a line (a value with a newline spans two).
 //! - `config_file`: the file named after a `-K` argument is copied to it (what a `curl` was told).
 //! - `output_body`: written to the file named after an `--output` argument.
 
@@ -45,6 +46,10 @@ fn main() {
     }
     if let Some(path) = text("args_file") {
         let _ = std::fs::write(path, format!("{joined}\n"));
+    }
+    if let Some(path) = text("env_file") {
+        let env: String = std::env::vars_os().map(|(k, v)| format!("{}={}\n", k.to_string_lossy(), v.to_string_lossy())).collect();
+        let _ = std::fs::write(path, env);
     }
     if let (Some(path), Some(config)) = (text("config_file"), after("-K")) {
         let _ = std::fs::copy(config, path);

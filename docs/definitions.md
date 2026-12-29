@@ -166,7 +166,7 @@ A run works in `live/slot-<n>/<run>/` (one slot per run that can go at once), wh
 AI tools start with only their own variables from Hangar's environment:
 
 - **Every tool:** `PATH`, `HOME`, locale, proxy and CA settings. A proxy URL loses its user name and password, since a run's commands may see what the tool gets; name the variable in `pass_env` if the tool's own calls need them (Health then warns).
-- **Claude Code:** `ANTHROPIC_*` and a few of its own.
+- **Claude Code:** `ANTHROPIC_*` and a few of its own. Hangar also turns its auto-memory off (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`) and never passes `ENABLE_TOOL_SEARCH`, even when `pass_env` names it: with the tool search off, every tool of every connector your account has would go into every call.
 - **Codex:** `OPENAI_*` and `CODEX_HOME`.
 - **Antigravity:** `GEMINI_*`.
 

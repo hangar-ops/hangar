@@ -12,6 +12,7 @@
 //! - `--json-schema` makes the final answer structured; it arrives as
 //!   `structured_output` on the stream's `result` event.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -352,6 +353,27 @@ pub fn run_tools(g: &Grants, skills: bool) -> Vec<&'static str> {
     t
 }
 
+/// What every Claude Code call Hangar starts is given, over its environment plan: no auto-memory (checked
+/// 2026-12-29, 2.1.352: it put 3,000 characters of memory instructions into every call, pointed the run at a
+/// folder under `~/.claude/projects` it may not write, and left that folder behind for every run).
+const CLAUDE_ENV: &[(&str, &str)] = &[("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")];
+
+/// What never reaches a Claude Code call, whoever passes it (`pass_env` or an automation's `env`).
+///
+/// `ENABLE_TOOL_SEARCH`: the account's claude.ai connectors join a session after its first call, whatever the
+/// run is granted, and with `ENABLE_TOOL_SEARCH=false` every one of their tools went into every call (about
+/// 185,000 tokens a call, measured 2026-12-29); behind `ToolSearch` they cost nothing until asked for.
+const CLAUDE_ENV_KEPT_OUT: &[&str] = &["ENABLE_TOOL_SEARCH"];
+
+/// A Claude Code call's environment: `passed` (what reaches it from Hangar's own) and `env` (what Hangar sets)
+/// without [`CLAUDE_ENV_KEPT_OUT`], then [`CLAUDE_ENV`] over `env`.
+fn claude_env(passed: Vec<(String, String)>, mut env: BTreeMap<String, String>) -> (Vec<(String, String)>, BTreeMap<String, String>) {
+    let kept_out = |k: &str| CLAUDE_ENV_KEPT_OUT.contains(&k);
+    env.retain(|k, _| !kept_out(k));
+    env.extend(CLAUDE_ENV.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())));
+    (passed.into_iter().filter(|(k, _)| !kept_out(k)).collect(), env)
+}
+
 /// Whether the run's folder holds a linked skill (`.claude/skills/<id>/SKILL.md`), which Claude Code loads
 /// through `Skill`. A folder set aside as planted (`<id>.quarantined`) is not one.
 fn linked_skills(workdir: &Path) -> bool {
@@ -473,23 +495,25 @@ impl Executor for ClaudeExecutor {
             .and_then(|()| crate::tools::write_private(&system_file, req.system_prompt.as_bytes()))
             .map_err(|e| ExecError::Spawn(format!("cannot write {SYSTEM_PROMPT_FILE}: {e}")))?;
         let args = build_args(&req, &system_file);
+        let env = {
+            let mut env = req.env.clone();
+            // Hooks are denied below `.git`, so `git init` and `git clone` get a template without samples.
+            crate::gitguard::no_templates(&mut env, req.no_tools);
+            if let Some(plan) = req.grants.reads.as_ref().filter(|_| !req.no_tools) {
+                plan.validate(&req.workdir, req.grants.dirs.iter().map(|(p, _)| p.clone())).map_err(ExecError::Spawn)?;
+                let tmp = prepare_tmp_dir(&req.workdir)
+                    .map_err(|e| ExecError::Spawn(format!("cannot prepare the run's Claude Code temp folder: {e}")))?;
+                env.insert(TMP_ENV.into(), tmp.display().to_string());
+            }
+            env
+        };
+        let (passed, env) = claude_env(req.grants.env.for_tool(hangar_core::enums::Agent::Claude), env);
         let spec = process::Spec {
             program,
             args,
             cwd: Some(req.workdir.clone()),
-            clear_env: Some(req.grants.env.for_tool(hangar_core::enums::Agent::Claude)),
-            env: {
-                let mut env = req.env.clone();
-                // Hooks are denied below `.git`, so `git init` and `git clone` get a template without samples.
-                crate::gitguard::no_templates(&mut env, req.no_tools);
-                if let Some(plan) = req.grants.reads.as_ref().filter(|_| !req.no_tools) {
-                    plan.validate(&req.workdir, req.grants.dirs.iter().map(|(p, _)| p.clone())).map_err(ExecError::Spawn)?;
-                    let tmp = prepare_tmp_dir(&req.workdir)
-                        .map_err(|e| ExecError::Spawn(format!("cannot prepare the run's Claude Code temp folder: {e}")))?;
-                    env.insert(TMP_ENV.into(), tmp.display().to_string());
-                }
-                env
-            },
+            clear_env: Some(passed),
+            env,
             stdin: Some(req.prompt.clone()),
             timeout: req.timeout,
         };
@@ -1196,5 +1220,15 @@ mod granted_tests {
         assert!(allow.as_array().expect("allow").contains(&json!("Skill")), "allowed as it is offered");
         let none = settings_json(&Grants::default(), &d.path().join("elsewhere"))["permissions"]["allow"].clone();
         assert!(!none.as_array().expect("allow").contains(&json!("Skill")));
+    }
+
+    #[test]
+    fn every_call_has_no_auto_memory_and_never_the_tool_search_off() {
+        let off = || ("ENABLE_TOOL_SEARCH".to_string(), "false".to_string());
+        let passed = vec![off(), ("PATH".into(), "/usr/bin".into()), ("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "0".into())];
+        let (passed, env) = claude_env(passed, BTreeMap::from([off(), ("A".to_string(), "b".to_string())]));
+        assert!(passed.iter().all(|(k, _)| k != "ENABLE_TOOL_SEARCH") && passed.iter().any(|(k, _)| k == "PATH"), "{passed:?}");
+        // What Hangar sets is applied after what is passed, so its value wins.
+        assert_eq!(env, BTreeMap::from([("A".into(), "b".into()), ("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into())]));
     }
 }
