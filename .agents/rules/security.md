@@ -138,6 +138,17 @@
   - **Alerts on Linux** go over the session D-Bus in process (`notify_dbus::LinuxNotifier`, `zbus`), never `notify-send`, which takes the text as arguments (#51). The text is shortened and stripped of control characters (`notify::plain_text`), the body is escaped when the service says it renders markup (`body-markup`), every step has a timeout, a failure is the answer for a minute (`RETRY_AFTER`) so a hung service is not waited on by every alert, at most `MAX_PENDING` (16) sends wait, Health reads only what is already known (`DesktopStatus::Checking` while a try runs in the background), and a missing bus or service only turns Health's "Desktop notifications" row into a warning. Tested against an in-test notification service on a private socket, including that no process carries the text.
   - **Proxy variables** (`HTTP(S)_PROXY`, `ALL_PROXY`, any case) reach every tool without their user name and password (`secrets::tool_env`), since a run's commands may see what the tool gets; one named in `pass_env` keeps them, as the owner's choice for a tool whose own calls need an authenticated proxy. Health's `proxy-credentials` line (names only) passes when they were removed and warns when `pass_env` keeps them (#40 Z4-F06). Hangar-run tools (`tools.rs`) are not AI tools and get their own configured environment.
 - **What each tool loads (checked 2026-12-21):** Antigravity 1.5.25 reads a project's `AGENTS.md` and `.agents/skills` (a run, and its changelog: user skills also in `~/.agents/skills`). Codex 0.179 reads `AGENTS.md` and loads skills from `~/.codex/skills` and `.agents/skills` (its binary; not run, out of credits). Claude Code 2.1.332's own text lists `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` as what loads into a session, and it loads skills from `.claude/skills`. A run's linked skills stay in the workspace's `.claude/skills` (runs cannot write `.claude`, `.codex` or `.agents` on any tool), and Codex and Antigravity runs are told each skill's path (`prompt::system_prompt`). A `claude -p` started inside another Claude Code session inherits `CLAUDE_CODE_DISABLE_CLAUDE_MDS` and loads no instruction file: probe from a clean shell.
+- **What a Claude Code run is offered (checked 2026-12-29, Claude Code 2.1.352, against a local stand-in API that
+  records each request and asks for one tool call):** `--tools` with a list offers exactly those built-in tools,
+  plus `StructuredOutput` with `--json-schema`; `Glob` and `Grep` are offered only when named; a tool the list
+  leaves out is not offered, so a call to it is never run. With a short list, MCP tools (Hangar's knowledge and
+  tool servers) are sent whole, with no `ToolSearch` step; `ToolSearch` stays in the list so many connector tools
+  can still be loaded. `--disable-slash-commands` drops the bundled skills and commands from the prompt, so it is
+  passed only when the run has no linked skill (`executor::claude::run_tools`, `linked_skills`).
+  `--exclude-dynamic-system-prompt-sections` moves the working folder out of the shared prompt. An older Claude Code
+  that does not know an option fails with `error: unknown option`, which the run reports as "update Claude Code".
+  Verify safety's "A run is offered only the tools Hangar names" line reads the probe run's own start line
+  (`probe::judge_tools_offered`).
 - No-tools calls (Fix…, triage, descriptions, Describe it), checked 2026-12-19 (#33):
   - **Claude Code** (`--tools ""`) reads nothing.
   - **Antigravity 1.5.25** with no allow rules, the sandbox on and `allowNonWorkspaceAccess: false`:

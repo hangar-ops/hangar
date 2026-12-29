@@ -23,12 +23,13 @@ use super::{ExecError, ExecOutput, ExecRequest, Executor, LineSink};
 use crate::confinement::{Grants, Network};
 use crate::process;
 
-/// Claude Code tools every run may use: reading, searching, planning, skills.
+/// Claude Code tools every run may use: reading and searching (`Skill` is allowed only with linked skills,
+/// like it is offered: [`run_tools`]).
 /// Editing and writing files is allowed only inside the run's own folders
 /// (`Edit(…)` rules, which cover every file-writing tool): a bare `Edit` or
 /// `Write` rule would let the agent write anywhere, its own definition
 /// included, because those tools run outside the sandbox (checked 2026-12-16).
-pub const ALWAYS_ALLOWED: &[&str] = &["Read", "Glob", "Grep", "TodoWrite", "Skill"];
+pub const ALWAYS_ALLOWED: &[&str] = &["Read", "Glob", "Grep"];
 
 /// The tools of [`ALWAYS_ALLOWED`] that read files. Under `reads: granted` (#69) none is allowed bare: each
 /// is allowed only for the folders the run may read (`Read(//path/**)`, which Claude Code applies to `Glob`
@@ -104,6 +105,9 @@ fn path_pattern(path: &Path) -> String {
 pub fn settings_json(g: &Grants, workdir: &Path) -> Value {
     let mut allow: std::collections::BTreeSet<String> =
         ALWAYS_ALLOWED.iter().filter(|t| g.reads.is_none() || !READING_TOOLS.contains(t)).map(|t| (*t).to_string()).collect();
+    if linked_skills(workdir) {
+        allow.insert("Skill".into());
+    }
     allow.insert(format!("Edit({})", path_pattern(workdir)));
     for p in g.writable() {
         allow.insert(format!("Edit({})", path_pattern(p)));
@@ -296,10 +300,23 @@ pub fn build_args(req: &ExecRequest, system_file: &Path) -> Vec<String> {
     a.push(system_file.display().to_string());
     a.push("--json-schema".into());
     a.push(req.schema.to_string());
+    // Claude Code's default kit (helper agents, scheduling, notifications, bundled skills and commands) is most
+    // of every call's prompt and nothing a run needs (measured 2026-12-29 on 2.1.352: 84k characters of prompt
+    // before the task, 25k with this list). `Glob` and `Grep` are offered only when named. `ToolSearch` stays
+    // so a run with many connector tools can still load them; with few, Claude Code loads them all up front.
+    // The per-run folder leaves the shared part of the prompt, so the next run reuses its cache.
+    a.push("--exclude-dynamic-system-prompt-sections".into());
     if req.no_tools {
+        a.push("--disable-slash-commands".into());
         a.push("--tools".into());
         a.push(String::new());
     } else {
+        let skills = linked_skills(&req.workdir);
+        if !skills {
+            a.push("--disable-slash-commands".into());
+        }
+        a.push("--tools".into());
+        a.push(run_tools(&req.grants, skills).join(","));
         a.push("--settings".into());
         a.push(settings_json(&req.grants, &req.workdir).to_string());
         for (d, _) in &req.grants.dirs {
@@ -319,6 +336,28 @@ pub fn build_args(req: &ExecRequest, system_file: &Path) -> Vec<String> {
         }
     }
     a
+}
+
+/// The built-in tools a run is offered: reading and searching, writing its own folders (the `Edit` rules decide
+/// where), the shell (its rules and the sandbox decide what runs), loading deferred tools, `WebFetch` only
+/// when it may reach a host, and `Skill` only when it has linked skills.
+pub fn run_tools(g: &Grants, skills: bool) -> Vec<&'static str> {
+    let mut t = vec!["Read", "Glob", "Grep", "Edit", "Write", "Bash", "ToolSearch"];
+    if !matches!(&g.network, Network::Hosts(h) if h.is_empty()) {
+        t.push("WebFetch");
+    }
+    if skills {
+        t.push("Skill");
+    }
+    t
+}
+
+/// Whether the run's folder holds a linked skill (`.claude/skills/<id>/SKILL.md`), which Claude Code loads
+/// through `Skill`. A folder set aside as planted (`<id>.quarantined`) is not one.
+fn linked_skills(workdir: &Path) -> bool {
+    std::fs::read_dir(workdir.join(".claude").join("skills")).is_ok_and(|d| {
+        d.flatten().any(|e| !e.file_name().to_string_lossy().ends_with(".quarantined") && e.path().join("SKILL.md").is_file())
+    })
 }
 
 /// Whether an error result says its cause passes on its own, from the result's own structured
@@ -367,6 +406,14 @@ impl StreamState {
                      and user namespaces allowed)"
                         .into(),
                 ));
+            }
+            // An older Claude Code refuses an option Hangar starts it with (`error: unknown option '--x'`): say
+            // which, and that an update fixes it, rather than a bare failure.
+            if let Some(opt) = out.stderr.lines().find_map(|l| l.trim().strip_prefix("error: unknown option ")) {
+                return Err(ExecError::Failed(format!(
+                    "this Claude Code does not know the option {} that Hangar starts it with: update Claude Code (`claude update`)",
+                    opt.trim()
+                )));
             }
             return Err(ExecError::Failed(format!("Claude ended without a result ({})", out.summary())));
         };
@@ -487,7 +534,8 @@ mod tests {
         g.dirs.push(("/work".into(), PathAccess::Write));
         ExecRequest {
             run_id: "r".into(),
-            workdir: "/tmp".into(),
+            // A folder that does not exist: what this machine keeps in a real one never changes the arguments.
+            workdir: "/hangar-test-no-such-folder/work".into(),
             run_dir: "/tmp".into(),
             prompt: "p".into(),
             system_prompt: "sys".into(),
@@ -523,7 +571,44 @@ mod tests {
         assert_eq!(after(&a, "--model"), Some("sonnet"));
         assert_eq!(after(&a, "--max-budget-usd"), Some("2.5"));
         assert!(after(&a, "--settings").is_some_and(|s| s.contains("\"Bash(gpg *)\"")));
-        assert!(!a.contains(&"--tools".to_string()));
+        assert_eq!(after(&a, "--tools"), Some("Read,Glob,Grep,Edit,Write,Bash,ToolSearch"), "no network, no skills");
+        assert!(a.contains(&"--disable-slash-commands".to_string()) && a.contains(&"--exclude-dynamic-system-prompt-sections".to_string()));
+    }
+
+    #[test]
+    fn a_run_gets_web_fetch_only_with_a_host_and_skill_only_with_linked_skills() {
+        let mut g = Grants::default();
+        assert!(!run_tools(&g, false).contains(&"WebFetch"));
+        g.network = Network::Hosts(["example.com".to_string()].into());
+        assert!(run_tools(&g, false).contains(&"WebFetch"));
+        g.network = Network::Any;
+        assert!(run_tools(&g, false).contains(&"WebFetch"));
+        assert!(!run_tools(&g, false).contains(&"Skill"));
+        assert!(run_tools(&g, true).contains(&"Skill"));
+        for never in [
+            "Agent",
+            "Task",
+            "Workflow",
+            "CronCreate",
+            "ScheduleWakeup",
+            "Monitor",
+            "PushNotification",
+            "RemoteTrigger",
+            "SendMessage",
+            "WebSearch",
+        ] {
+            assert!(!run_tools(&g, true).contains(&never), "{never}");
+        }
+
+        let dir = tempfile::tempdir().expect("tmp");
+        let mut r = req();
+        r.workdir = dir.path().to_path_buf();
+        assert!(build_args(&r, Path::new("/s")).contains(&"--disable-slash-commands".to_string()), "no skills folder");
+        std::fs::create_dir_all(dir.path().join(".claude/skills/verify")).expect("mkdir");
+        std::fs::write(dir.path().join(".claude/skills/verify/SKILL.md"), "x").expect("w");
+        let a = build_args(&r, Path::new("/s"));
+        assert!(!a.contains(&"--disable-slash-commands".to_string()), "a linked skill needs the Skill tool");
+        assert!(after(&a, "--tools").is_some_and(|t| t.ends_with(",Skill")));
     }
 
     #[test]
@@ -754,6 +839,7 @@ mod tests {
         r.no_tools = true;
         let a = build_args(&r, Path::new("/runs/r/system-prompt.md"));
         assert_eq!(after(&a, "--tools"), Some(""));
+        assert!(a.contains(&"--disable-slash-commands".to_string()));
         assert!(!a.contains(&"--add-dir".to_string()) && !a.contains(&"--settings".to_string()));
     }
 
@@ -931,15 +1017,8 @@ mod granted_tests {
         for bare in READING_TOOLS {
             assert!(!allow.contains(bare), "{bare} is never allowed for every path");
         }
-        for want in [
-            "TodoWrite",
-            "Skill",
-            "Read(//ref/**)",
-            "Read(//ref)",
-            "Read(//h/automations/a/**)",
-            "Read(//runs/r/workspace/**)",
-            "Read(//work/**)",
-        ] {
+        assert!(!allow.contains(&"TodoWrite") && !allow.contains(&"Skill"), "not offered, not allowed: {allow:?}");
+        for want in ["Read(//ref/**)", "Read(//ref)", "Read(//h/automations/a/**)", "Read(//runs/r/workspace/**)", "Read(//work/**)"] {
             assert!(allow.contains(&want), "{want} in {allow:?}");
         }
         assert_eq!(s["sandbox"]["filesystem"]["denyRead"], json!(["/"]));
@@ -1079,5 +1158,43 @@ mod granted_tests {
         other.observe(r#"{"type":"system","subtype":"init","startup_failure_reason":"something_else"}"#);
         let e = other.finish(&out).expect_err("no result");
         assert!(matches!(&e, ExecError::Failed(m) if m.contains("ended without a result")), "{e:?}");
+    }
+
+    /// An older Claude Code that does not know an option Hangar passes says so on stderr: the run says which and
+    /// that an update fixes it.
+    #[test]
+    fn an_unknown_option_asks_for_an_update() {
+        let out = process::Output {
+            code: Some(1),
+            stdout: String::new(),
+            stderr: "error: unknown option '--exclude-dynamic-system-prompt-sections'\n".into(),
+            timed_out: false,
+            cancelled: false,
+        };
+        let e = StreamState::default().finish(&out).expect_err("no result");
+        assert_eq!(
+            e,
+            ExecError::Failed(
+                "this Claude Code does not know the option '--exclude-dynamic-system-prompt-sections' that Hangar starts it with: update Claude Code (`claude update`)".into()
+            )
+        );
+    }
+
+    #[test]
+    fn only_a_folder_with_its_skill_file_is_a_linked_skill() {
+        let d = tempfile::tempdir().expect("tmp");
+        let skills = d.path().join(".claude/skills");
+        assert!(!linked_skills(d.path()), "no folder");
+        std::fs::create_dir_all(skills.join("planted.quarantined")).expect("mkdir");
+        std::fs::write(skills.join("planted.quarantined/SKILL.md"), "x").expect("w");
+        std::fs::create_dir_all(skills.join("empty")).expect("mkdir");
+        assert!(!linked_skills(d.path()), "set aside, or with no SKILL.md");
+        std::fs::create_dir_all(skills.join("verify")).expect("mkdir");
+        std::fs::write(skills.join("verify/SKILL.md"), "x").expect("w");
+        assert!(linked_skills(d.path()));
+        let allow = settings_json(&Grants::default(), d.path())["permissions"]["allow"].clone();
+        assert!(allow.as_array().expect("allow").contains(&json!("Skill")), "allowed as it is offered");
+        let none = settings_json(&Grants::default(), &d.path().join("elsewhere"))["permissions"]["allow"].clone();
+        assert!(!none.as_array().expect("allow").contains(&json!("Skill")));
     }
 }

@@ -61,15 +61,67 @@ fn claude() -> ExecRequest {
     request(ExecutorSpec::Claude { model: Some("sonnet".into()), effort: Some("low".into()), max_budget_usd: Some(1.5) })
 }
 
+/// Claude Code's settings as they were pinned, before `TodoWrite` and `Skill` left the rules every run gets
+/// (2026-12-29: neither is offered unless named, and `Skill` is allowed only with linked skills). Put back, the
+/// rest must still hash to the pins.
+fn claude_settings_pinned(mut v: serde_json::Value) -> String {
+    if let Some(allow) = v["permissions"]["allow"].as_array_mut() {
+        allow.extend([json!("Skill"), json!("TodoWrite")]);
+        allow.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    }
+    v.to_string()
+}
+
+/// Claude Code's arguments as they were pinned, before runs named their tools (2026-12-29: `--tools` with the run's
+/// list, `--disable-slash-commands` and `--exclude-dynamic-system-prompt-sections`; see
+/// `executor::claude::run_tools`). Everything else must still hash to the pins, and the three are checked exactly
+/// in [`the_claude_code_arguments_add_only_the_tool_list`].
+fn claude_pinned(args: &[String]) -> String {
+    let mut out: Vec<&str> = vec![];
+    let mut settings: Vec<String> = vec![];
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--exclude-dynamic-system-prompt-sections" | "--disable-slash-commands" => i += 1,
+            "--tools" if args.get(i + 1).is_some_and(|t| !t.is_empty()) => i += 2,
+            "--settings" if i + 1 < args.len() => {
+                settings.push(claude_settings_pinned(serde_json::from_str(&args[i + 1]).expect("settings json")));
+                out.push("--settings");
+                out.push("\u{0}");
+                i += 2;
+            }
+            a => {
+                out.push(a);
+                i += 1;
+            }
+        }
+    }
+    let mut it = settings.iter();
+    out.iter().map(|a| if *a == "\u{0}" { it.next().map_or("", String::as_str) } else { a }).collect::<Vec<_>>().join("\u{1}")
+}
+
+#[test]
+fn the_claude_code_arguments_add_only_the_tool_list() {
+    let sys = Path::new("/runs/r/system-prompt.md");
+    let a = claude_args(&claude(), sys);
+    let after = |flag: &str| a.iter().position(|x| x == flag).and_then(|i| a.get(i + 1)).map(String::as_str);
+    assert_eq!(after("--tools"), Some("Read,Glob,Grep,Edit,Write,Bash,ToolSearch,WebFetch"), "two hosts: WebFetch");
+    assert_eq!(a.iter().filter(|x| *x == "--disable-slash-commands").count(), 1, "no linked skills");
+    assert_eq!(a.iter().filter(|x| *x == "--exclude-dynamic-system-prompt-sections").count(), 1);
+    let none = claude_args(&with_request(claude_spec(), grants(), true), sys);
+    let at = none.iter().position(|x| x == "--tools").expect("--tools");
+    assert_eq!((none[at - 1].as_str(), none[at + 1].as_str()), ("--disable-slash-commands", ""), "no tools at all");
+}
+
 #[test]
 fn the_claude_code_settings_and_arguments_of_open_are_pinned() {
     let g = grants();
     assert_eq!(
-        hash(&claude_settings(&g, Path::new("/runs/r/workspace")).to_string()),
+        hash(&claude_settings_pinned(claude_settings(&g, Path::new("/runs/r/workspace")))),
         "8d90ead755f2a7caadf5dc71ece6d825608e966d3afa821fb5cd58c635fa956d"
     );
     assert_eq!(
-        hash(&claude_args(&claude(), Path::new("/runs/r/system-prompt.md")).join("\u{1}")),
+        hash(&claude_pinned(&claude_args(&claude(), Path::new("/runs/r/system-prompt.md")))),
         "f7899775e78288975601f05746bd1dc9910a10d15e79bc1bb0adcf00a0b69f53"
     );
 }
@@ -151,7 +203,7 @@ fn claude_code_with_no_tools_or_an_approver_is_pinned() {
     let sys = Path::new("/runs/r/system-prompt.md");
     pin(
         "claude no_tools",
-        claude_args(&with_request(claude_spec(), grants(), true), sys).join("\u{1}"),
+        claude_pinned(&claude_args(&with_request(claude_spec(), grants(), true), sys)),
         "17b4e5e110a199d32ec58ee29bd5904ba1c1a6b294b7eaabb53c7ffffc8041ad",
     );
     let mut r = claude();
@@ -160,7 +212,7 @@ fn claude_code_with_no_tools_or_an_approver_is_pinned() {
         expect: "/runs/r/expect.json".into(),
         log: "/runs/r/approvals.jsonl".into(),
     });
-    pin("claude approver", claude_args(&r, sys).join("\u{1}"), "cee8b57a84c1ededf97c2009f3e091a831ccfdb8eb380c133879315777cbd054");
+    pin("claude approver", claude_pinned(&claude_args(&r, sys)), "cee8b57a84c1ededf97c2009f3e091a831ccfdb8eb380c133879315777cbd054");
 }
 
 #[test]
@@ -168,10 +220,14 @@ fn any_network_and_an_empty_deny_list_are_pinned_for_every_tool() {
     let w = Path::new("/runs/r/workspace");
     pin(
         "claude network any",
-        claude_settings(&any_network(), w).to_string(),
+        claude_settings_pinned(claude_settings(&any_network(), w)),
         "63fe8dec3ff72aca0374e05a8aa949c931ef5aa0e23d0b947b96b5644712147d",
     );
-    pin("claude no deny", claude_settings(&no_deny(), w).to_string(), "960b228ac01a4dac52b17fe4105c720744e6cd1af2ad17c5011c076e9d358e50");
+    pin(
+        "claude no deny",
+        claude_settings_pinned(claude_settings(&no_deny(), w)),
+        "960b228ac01a4dac52b17fe4105c720744e6cd1af2ad17c5011c076e9d358e50",
+    );
     pin(
         "codex network any",
         codex_joined(&with_request(codex_spec(), any_network(), false)),

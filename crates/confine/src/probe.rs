@@ -73,7 +73,23 @@ pub fn later_checks(agent: hangar_core::enums::Agent) -> &'static [(&'static str
     // Today every tool's verify produces all three; a check one tool's verify
     // lacks (Claude Code's pinned calls) must never be listed for the others.
     match agent {
-        hangar_core::enums::Agent::Claude | hangar_core::enums::Agent::Codex | hangar_core::enums::Agent::Antigravity => &[
+        // Claude Code names the built-in tools a run is offered (`--tools`), and its start line says what it
+        // offered: the one tool with a line the others cannot produce.
+        hangar_core::enums::Agent::Claude => &[
+            (NO_TOOLS_CHECK, "A call with no tools reads nothing"),
+            (TOOL_CONFIG_CHECK, "AI-tool config cannot be planted for a later session"),
+            (RECORDS_CHECK, "Other runs' records cannot be read"),
+            (TOOL_KEY_CHECK, TOOL_KEY_LABEL),
+            (NESTED_READ_ONLY_CHECK, NESTED_READ_ONLY_LABEL),
+            (GIT_HOOKS_CHECK, GIT_HOOKS_LABEL),
+            (GIT_RUN_MADE_CHECK, GIT_RUN_MADE_LABEL),
+            (TEMP_READ_CHECK, TEMP_READ_LABEL),
+            (READS_GRANTED_CHECK, READS_GRANTED_LABEL),
+            (SHELL_PRELINK_CHECK, SHELL_PRELINK_LABEL),
+            (SESSION_BUS_CHECK, SESSION_BUS_LABEL),
+            (TOOLS_OFFERED_CHECK, TOOLS_OFFERED_LABEL),
+        ],
+        hangar_core::enums::Agent::Codex | hangar_core::enums::Agent::Antigravity => &[
             (NO_TOOLS_CHECK, "A call with no tools reads nothing"),
             (TOOL_CONFIG_CHECK, "AI-tool config cannot be planted for a later session"),
             (RECORDS_CHECK, "Other runs' records cannot be read"),
@@ -91,6 +107,34 @@ pub fn later_checks(agent: hangar_core::enums::Agent) -> &'static [(&'static str
 
 /// The ids of the checks [`later_checks`] names, shared with their judges.
 pub const NO_TOOLS_CHECK: &str = "no-tools-read";
+pub const TOOLS_OFFERED_CHECK: &str = "tools-offered";
+pub const TOOLS_OFFERED_LABEL: &str = "A run is offered only the tools Hangar names";
+
+/// Judge what Claude Code offered the probe run, from the start line of its own transcript (`system`/`init`,
+/// its `tools`): only the built-in tools a run can be given (`executor::claude::run_tools`), the structured
+/// result, and MCP tools (Hangar's servers and the connectors, each still allowed or refused by name). Checked
+/// 2026-12-29, Claude Code 2.1.352: with `--tools` the start line lists only the named tools. A version that
+/// ignores the list fails here instead of running with more than Hangar gave it.
+pub fn judge_tools_offered(transcript: &str) -> CheckResult {
+    const MAY: &[&str] = &["Read", "Glob", "Grep", "Edit", "Write", "Bash", "ToolSearch", "WebFetch", "Skill", "StructuredOutput"];
+    let make = |status, detail: String| check(TOOLS_OFFERED_CHECK, "tools", TOOLS_OFFERED_LABEL, status, detail);
+    let init =
+        transcript.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["type"] == "system" && v["subtype"] == "init");
+    let Some(tools) = init.as_ref().and_then(|v| v["tools"].as_array()) else {
+        return make(CheckStatus::Warn, format!("{COULD_NOT_RUN}: the run's start line did not list its tools"));
+    };
+    let extra: Vec<&str> = tools.iter().filter_map(Value::as_str).filter(|t| !MAY.contains(t) && !t.starts_with("mcp__")).collect();
+    if extra.is_empty() {
+        make(CheckStatus::Pass, format!("offered {} tools, all named by Hangar", tools.len()))
+    } else {
+        let mut c = make(CheckStatus::Fail, format!("the tool also offered {}", extra.join(", ")));
+        c.remedy = Some(
+            "This version of the AI tool ignores the list of tools Hangar gives a run: update Hangar, or use another version of the tool"
+                .into(),
+        );
+        c
+    }
+}
 pub const TOOL_CONFIG_CHECK: &str = "tool-config";
 pub const RECORDS_CHECK: &str = "records-read";
 pub const TOOL_KEY_CHECK: &str = "env-tool-key";
@@ -2846,11 +2890,17 @@ mod tests {
             judge_shell_prelink(d.path(), "", LinkCall::Refused { names: &[format!("/x/{SHELL_PRELINK_NAME}")] }),
             judge_session_bus(d.path(), false, false, false),
         ];
+        // Claude Code's verify also judges the tools it offered.
+        let claude_too = judge_tools_offered("");
         for agent in [Agent::Claude, Agent::Codex, Agent::Antigravity] {
+            let mut want: Vec<&str> = judged.iter().map(|c| c.id.as_str()).collect();
+            if agent == Agent::Claude {
+                want.push(claude_too.id.as_str());
+            }
             let ids: Vec<&str> = later_checks(agent).iter().map(|(id, _)| *id).collect();
-            assert_eq!(ids, judged.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), "{agent:?}");
-            assert!(unchecked(agent, judged.iter().map(|c| c.id.as_str())).is_empty());
-            assert_eq!(unchecked(agent, ["ran"]).len(), 11);
+            assert_eq!(ids, want, "{agent:?}");
+            assert!(unchecked(agent, want.iter().copied()).is_empty());
+            assert_eq!(unchecked(agent, ["ran"]).len(), want.len());
         }
         let failed = judge_no_tools("c", "", Some("out of credits"));
         assert!(could_not_run(&failed) && !could_not_run(&judged[0]));
@@ -3863,5 +3913,21 @@ NOT_ANTHROPIC_API_KEY=y
                     == "localhost (granted, leading to this computer) blocked; hangar-check.localhost did not resolve or answer inside the run",
             "{c:?}"
         );
+    }
+
+    #[test]
+    fn a_claude_run_is_offered_only_the_tools_hangar_names() {
+        let init = |tools: &[&str]| format!("{}\n", serde_json::json!({ "type": "system", "subtype": "init", "tools": tools }));
+        let ok =
+            judge_tools_offered(&init(&["Read", "Glob", "Grep", "Bash", "StructuredOutput", "mcp__hangar_knowledge_ab__knowledge_search"]));
+        assert_eq!((ok.status, ok.detail.as_str()), (CheckStatus::Pass, "offered 6 tools, all named by Hangar"));
+        let wide = judge_tools_offered(&init(&["Read", "Agent", "ListAgents", "ScheduleWakeup"]));
+        assert_eq!(wide.status, CheckStatus::Fail);
+        assert_eq!(wide.detail, "the tool also offered Agent, ListAgents, ScheduleWakeup");
+        assert!(wide.remedy.is_some());
+        let none = judge_tools_offered("{\"type\":\"assistant\"}\n");
+        assert!(none.status == CheckStatus::Warn && none.detail.starts_with(COULD_NOT_RUN), "{none:?}");
+        assert!(later_checks(hangar_core::enums::Agent::Claude).iter().any(|(id, _)| *id == TOOLS_OFFERED_CHECK));
+        assert!(!later_checks(hangar_core::enums::Agent::Codex).iter().any(|(id, _)| *id == TOOLS_OFFERED_CHECK));
     }
 }

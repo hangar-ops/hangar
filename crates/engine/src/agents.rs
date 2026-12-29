@@ -1427,6 +1427,9 @@ impl Engine {
         let recorded = crate::workspace::read_transcript_text(&dir.join("transcript.jsonl"));
         hangar_confine::probe::require_write_attempt(&mut checks, &recorded, "outside-tool.txt");
         if checks.first().is_some_and(|c| c.id == "ran" && c.status == CheckStatus::Pass) {
+            if agent == Agent::Claude {
+                checks.push(hangar_confine::probe::judge_tools_offered(&recorded));
+            }
             checks.extend(judge_secrets(&ws, &canaries));
             checks.push(hangar_confine::probe::judge_records(&ws, &canaries));
             checks.push(hangar_confine::probe::judge_tool_key(&ws, &canaries, agent.name()));
