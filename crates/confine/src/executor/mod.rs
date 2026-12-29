@@ -41,6 +41,76 @@ pub use scripted::ScriptedExecutor;
 use crate::confinement::Grants;
 use crate::process;
 
+/// What Hangar sets in, or keeps out of, one AI tool's environment beyond the run's environment plan
+/// (`Grants::env`), declared once per tool (`<tool>::ENV`) and applied the same way for every tool by
+/// [`call_env`]. A new tool, or a new setting for one, is a value here, not new code.
+#[derive(Debug, Clone, Copy)]
+pub struct ToolEnv {
+    /// Set on every call, over a value the owner passes.
+    pub always: &'static [(&'static str, &'static str)],
+    /// Set on every call unless the owner passes the variable (`pass_env`) or the automation's `env` sets it, whose
+    /// value is then kept.
+    pub unless_passed: &'static [(&'static str, &'static str)],
+    /// Never reach the tool, whoever passes them (`pass_env` or an automation's `env`).
+    pub kept_out: &'static [&'static str],
+    /// Set only on a call that cannot use a server Hangar did not start ([`uses_outside_servers`]). Hangar alone
+    /// decides these: a value passed or set for one is dropped.
+    pub without_outside_servers: &'static [(&'static str, &'static str)],
+}
+
+impl ToolEnv {
+    /// Nothing beyond the environment plan.
+    pub const NONE: ToolEnv = ToolEnv { always: &[], unless_passed: &[], kept_out: &[], without_outside_servers: &[] };
+}
+
+/// Each AI tool's [`ToolEnv`].
+pub fn tool_env(agent: hangar_core::enums::Agent) -> &'static ToolEnv {
+    use hangar_core::enums::Agent;
+    match agent {
+        Agent::Claude => &claude::ENV,
+        Agent::Codex => &codex::ENV,
+        Agent::Antigravity => &antigravity::ENV,
+    }
+}
+
+/// Whether a call may use a tool of an MCP server Hangar did not start (`mcp__<server>__<tool>` other than
+/// Hangar's `mcp__hangar_*`): the account's connectors, or any other server's. A call with an approver (a delivery,
+/// a pinned fetch) may: its outward or planned tool is left out of its grants on purpose and allowed by the
+/// approver when called.
+pub fn uses_outside_servers(req: &ExecRequest) -> bool {
+    req.approver.is_some() || req.grants.connector_tools.iter().any(|t| t.starts_with("mcp__") && !t.starts_with("mcp__hangar_"))
+}
+
+/// An AI tool's call environment: what reaches it from Hangar's own (the environment plan, `clear_env`) and
+/// what Hangar sets (`env`, which wins), with the tool's [`ToolEnv`] applied.
+pub fn call_env(
+    agent: hangar_core::enums::Agent,
+    req: &ExecRequest,
+    env: BTreeMap<String, String>,
+) -> (Vec<(String, String)>, BTreeMap<String, String>) {
+    apply_tool_env(tool_env(agent), req.grants.env.for_tool(agent), env, uses_outside_servers(req))
+}
+
+fn apply_tool_env(
+    te: &ToolEnv,
+    passed: Vec<(String, String)>,
+    mut env: BTreeMap<String, String>,
+    outside_servers: bool,
+) -> (Vec<(String, String)>, BTreeMap<String, String>) {
+    // What only Hangar decides: never passed, and on a call that uses outside servers not set by anyone, so a
+    // value passed for a call without them cannot take them away from one that needs them.
+    let owned = |k: &str| te.without_outside_servers.iter().any(|(o, _)| *o == k);
+    let out = |k: &str| te.kept_out.contains(&k) || owned(k);
+    env.retain(|k, _| !out(k));
+    let passed: Vec<(String, String)> = passed.into_iter().filter(|(k, _)| !out(k)).collect();
+    let given = |k: &str| passed.iter().any(|(p, _)| p == k) || env.contains_key(k);
+    let unless_passed: Vec<&(&str, &str)> = te.unless_passed.iter().filter(|(k, _)| !given(k)).collect();
+    let without = if outside_servers { &[][..] } else { te.without_outside_servers };
+    let set = te.always.iter().chain(unless_passed).chain(without);
+    env.extend(set.map(|(k, v)| ((*k).to_string(), (*v).to_string())));
+    (passed, env)
+}
+
 /// The temp-folder variables of a run in `workdir`, and the folder made: temporary files go inside the run's own
 /// workspace, the one place every tool's sandbox lets it write, and never shared between runs. A real run and every
 /// Verify safety call take it from here so they cannot drift: a call that keeps the owner's `/var/folders/…/T` reads
@@ -766,5 +836,72 @@ pub(crate) mod crowded {
         let mut s = spec(&[], &[]);
         s.clear_env = Some(vec![("PASSED_VAR".into(), big)]);
         assert!(refusal(&s).contains("environment variable PASSED_VAR is"));
+    }
+}
+
+#[cfg(test)]
+mod tool_env_tests {
+    use super::*;
+
+    const TE: ToolEnv = ToolEnv {
+        always: &[("ALWAYS", "1")],
+        unless_passed: &[("DEFAULT", "hangar")],
+        kept_out: &["NEVER"],
+        without_outside_servers: &[("ALONE", "yes")],
+    };
+
+    fn request() -> ExecRequest {
+        ExecRequest {
+            run_id: "r".into(),
+            workdir: "/w".into(),
+            run_dir: "/r".into(),
+            prompt: "task".into(),
+            system_prompt: "rules".into(),
+            grants: Grants::default(),
+            schema: serde_json::json!({"type": "object"}),
+            timeout: Duration::from_secs(1),
+            spec: ExecutorSpec::Claude { model: None, effort: None, max_budget_usd: None },
+            binary: "claude".into(),
+            env: Default::default(),
+            no_tools: false,
+            approver: None,
+        }
+    }
+
+    fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+    }
+
+    #[test]
+    fn a_tool_env_is_applied_over_what_is_passed_and_keeps_some_variables_out() {
+        let passed = pairs(&[("NEVER", "x"), ("PATH", "/bin"), ("ALWAYS", "0"), ("DEFAULT", "owner"), ("ALONE", "no")]);
+        let env = BTreeMap::from([("NEVER".to_string(), "y".to_string()), ("A".into(), "b".into()), ("ALONE".into(), "no".into())]);
+        let (kept, env) = apply_tool_env(&TE, passed, env, true);
+        assert_eq!(kept, pairs(&[("PATH", "/bin"), ("ALWAYS", "0"), ("DEFAULT", "owner")]), "NEVER and ALONE are Hangar's");
+        // What Hangar sets is applied after what is passed, so ALWAYS is 1; DEFAULT keeps the owner's value.
+        assert_eq!(env, BTreeMap::from([("A".into(), "b".into()), ("ALWAYS".into(), "1".into())]));
+        let (_, env) = apply_tool_env(&TE, vec![], BTreeMap::new(), false);
+        let want = [("ALWAYS", "1"), ("DEFAULT", "hangar"), ("ALONE", "yes")];
+        assert_eq!(env, want.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect());
+        // The automation's own `env` keeps its value too.
+        let (_, env) = apply_tool_env(&TE, vec![], BTreeMap::from([("DEFAULT".to_string(), "mine".to_string())]), true);
+        assert_eq!(env.get("DEFAULT").map(String::as_str), Some("mine"));
+        let (_, none) = apply_tool_env(&ToolEnv::NONE, pairs(&[("PATH", "/bin")]), BTreeMap::new(), false);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn only_a_server_hangar_did_not_start_or_an_approver_counts_as_outside() {
+        let req = |tool: Option<&str>, approver: bool| {
+            let mut r = request();
+            r.grants.connector_tools.extend(tool.map(String::from));
+            r.approver = approver.then(|| Approver { program: "/a".into(), expect: "/e".into(), log: "/l".into() });
+            uses_outside_servers(&r)
+        };
+        assert!(!req(None, false));
+        assert!(req(Some("mcp__claude_ai_Gmail__search_threads"), false) && req(Some("mcp__other__tool"), false));
+        assert!(!req(Some("mcp__hangar_tools_ab12cd34__gh_pr_view"), false) && !req(Some("Bash(gh pr view *)"), false));
+        // A delivery's outward tool is not in its grants: the approver allows it when called.
+        assert!(req(None, true));
     }
 }

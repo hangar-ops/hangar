@@ -12,7 +12,6 @@
 //! - `--json-schema` makes the final answer structured; it arrives as
 //!   `structured_output` on the stream's `result` event.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -353,26 +352,27 @@ pub fn run_tools(g: &Grants, skills: bool) -> Vec<&'static str> {
     t
 }
 
-/// What every Claude Code call Hangar starts is given, over its environment plan: no auto-memory (checked
-/// 2026-12-29, 2.1.352: it put 3,000 characters of memory instructions into every call, pointed the run at a
-/// folder under `~/.claude/projects` it may not write, and left that folder behind for every run).
-const CLAUDE_ENV: &[(&str, &str)] = &[("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")];
-
-/// What never reaches a Claude Code call, whoever passes it (`pass_env` or an automation's `env`).
-///
-/// `ENABLE_TOOL_SEARCH`: the account's claude.ai connectors join a session after its first call, whatever the
-/// run is granted, and with `ENABLE_TOOL_SEARCH=false` every one of their tools went into every call (about
-/// 185,000 tokens a call, measured 2026-12-29); behind `ToolSearch` they cost nothing until asked for.
-const CLAUDE_ENV_KEPT_OUT: &[&str] = &["ENABLE_TOOL_SEARCH"];
-
-/// A Claude Code call's environment: `passed` (what reaches it from Hangar's own) and `env` (what Hangar sets)
-/// without [`CLAUDE_ENV_KEPT_OUT`], then [`CLAUDE_ENV`] over `env`.
-fn claude_env(passed: Vec<(String, String)>, mut env: BTreeMap<String, String>) -> (Vec<(String, String)>, BTreeMap<String, String>) {
-    let kept_out = |k: &str| CLAUDE_ENV_KEPT_OUT.contains(&k);
-    env.retain(|k, _| !kept_out(k));
-    env.extend(CLAUDE_ENV.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())));
-    (passed.into_iter().filter(|(k, _)| !kept_out(k)).collect(), env)
-}
+/// What Hangar sets in, or keeps out of, Claude Code's environment ([`super::ToolEnv`]), checked 2026-12-29 with
+/// 2.1.352 on the knowledge benchmark:
+/// - `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, always: auto-memory put 3,000 characters of memory instructions into
+///   every call, pointed the run at a folder under `~/.claude/projects` it may not write, and left that folder
+///   behind for every run.
+/// - `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` unless the owner passes another: on a subscription Claude Code writes its
+///   prompt cache for an hour, billed at twice the input price instead of 1.25 times, and a run's calls come
+///   seconds apart (every write became a 5-minute one).
+/// - `ENABLE_CLAUDEAI_MCP_SERVERS=false` on a call granted no tool of a server Hangar did not start: the
+///   account's claude.ai connectors otherwise join a session after its first call, whatever it is granted, which
+///   changes the tools and so rewrites the whole prompt cache. Without them a run cost 67-70% less (with the
+///   shorter cache), with the same answers.
+/// - `ENABLE_TOOL_SEARCH` never: with it `false` and the connectors on, every one of their tools went into every
+///   call (about 185,000 tokens a call); with them off, Hangar's own MCP tools came whole but a question the
+///   benchmark answers right every time with `ToolSearch` was answered right 5 times in 9 without it.
+pub(super) const ENV: super::ToolEnv = super::ToolEnv {
+    always: &[("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")],
+    unless_passed: &[("CLAUDE_CODE_PROMPT_CACHE_TTL", "5m")],
+    kept_out: &["ENABLE_TOOL_SEARCH"],
+    without_outside_servers: &[("ENABLE_CLAUDEAI_MCP_SERVERS", "false")],
+};
 
 /// Whether the run's folder holds a linked skill (`.claude/skills/<id>/SKILL.md`), which Claude Code loads
 /// through `Skill`. A folder set aside as planted (`<id>.quarantined`) is not one.
@@ -507,7 +507,7 @@ impl Executor for ClaudeExecutor {
             }
             env
         };
-        let (passed, env) = claude_env(req.grants.env.for_tool(hangar_core::enums::Agent::Claude), env);
+        let (passed, env) = super::call_env(hangar_core::enums::Agent::Claude, &req, env);
         let spec = process::Spec {
             program,
             args,
@@ -1223,12 +1223,15 @@ mod granted_tests {
     }
 
     #[test]
-    fn every_call_has_no_auto_memory_and_never_the_tool_search_off() {
-        let off = || ("ENABLE_TOOL_SEARCH".to_string(), "false".to_string());
-        let passed = vec![off(), ("PATH".into(), "/usr/bin".into()), ("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "0".into())];
-        let (passed, env) = claude_env(passed, BTreeMap::from([off(), ("A".to_string(), "b".to_string())]));
-        assert!(passed.iter().all(|(k, _)| k != "ENABLE_TOOL_SEARCH") && passed.iter().any(|(k, _)| k == "PATH"), "{passed:?}");
-        // What Hangar sets is applied after what is passed, so its value wins.
-        assert_eq!(env, BTreeMap::from([("A".into(), "b".into()), ("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into())]));
+    fn claude_code_has_no_auto_memory_a_short_cache_and_never_the_tool_search_off() {
+        use std::collections::BTreeMap;
+        let passed = vec![("ENABLE_TOOL_SEARCH".to_string(), "false".to_string())];
+        let (passed, env) = super::super::apply_tool_env(&ENV, passed, BTreeMap::new(), false);
+        assert!(passed.is_empty(), "{passed:?}");
+        let want =
+            [("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"), ("CLAUDE_CODE_PROMPT_CACHE_TTL", "5m"), ("ENABLE_CLAUDEAI_MCP_SERVERS", "false")];
+        assert_eq!(env, want.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect());
+        let (_, env) = super::super::apply_tool_env(&ENV, vec![], BTreeMap::new(), true);
+        assert!(!env.contains_key("ENABLE_CLAUDEAI_MCP_SERVERS"), "a run that uses its connectors keeps them");
     }
 }

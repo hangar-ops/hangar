@@ -460,6 +460,9 @@ impl StreamState {
     }
 }
 
+/// What Hangar sets in, or keeps out of, Antigravity's environment beyond the plan: nothing yet ([`super::ToolEnv`]).
+pub(super) const ENV: super::ToolEnv = super::ToolEnv::NONE;
+
 #[async_trait]
 impl Executor for AntigravityExecutor {
     fn needs_verification(&self) -> bool {
@@ -483,12 +486,13 @@ impl Executor for AntigravityExecutor {
         if let Some(why) = crate::probe::antigravity_user_settings_problem() {
             return Err(ExecError::Spawn(why));
         }
+        let (passed, env) = super::call_env(hangar_core::enums::Agent::Antigravity, &req, req.env.clone());
         let spec = process::Spec {
             program,
             args,
             cwd: Some(req.workdir.clone()),
-            clear_env: Some(req.grants.env.for_tool(hangar_core::enums::Agent::Antigravity)),
-            env: req.env.clone(),
+            clear_env: Some(passed),
+            env,
             stdin: Some(stdin_message(&req)),
             timeout: req.timeout + std::time::Duration::from_secs(30),
         };

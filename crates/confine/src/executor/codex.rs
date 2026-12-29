@@ -563,7 +563,7 @@ fn sandbox_spec(req: &ExecRequest, program: PathBuf, argv: &[String]) -> Result<
     env.insert("LC_ALL".into(), "C".into());
     env.insert("LANGUAGE".into(), "C".into());
     let keys = hangar_core::secrets::tool_key_names(hangar_core::enums::Agent::Codex);
-    let mut tool_env = req.grants.env.for_tool(hangar_core::enums::Agent::Codex);
+    let (mut tool_env, env) = super::call_env(hangar_core::enums::Agent::Codex, &req, env);
     // `CODEX_API_KEY` too: Codex reads it, and the owner's `pass_env` may name it.
     tool_env.retain(|(k, _)| !keys.contains(&k.as_str()) && k != "CODEX_API_KEY");
     let spec = process::Spec {
@@ -578,6 +578,9 @@ fn sandbox_spec(req: &ExecRequest, program: PathBuf, argv: &[String]) -> Result<
     super::check_spec_size(AGENT, &spec).map_err(|e| e.to_string())?;
     Ok(spec)
 }
+
+/// What Hangar sets in, or keeps out of, Codex's environment beyond the plan: nothing yet ([`super::ToolEnv`]).
+pub(super) const ENV: super::ToolEnv = super::ToolEnv::NONE;
 
 #[async_trait]
 impl Executor for CodexExecutor {
@@ -600,12 +603,13 @@ impl Executor for CodexExecutor {
             .map_err(|e| ExecError::Spawn(format!("cannot write {SCHEMA_FILE}: {e}")))?;
         let _ = std::fs::remove_file(&last_file);
         let args = build_args(&req, &schema_file, &last_file);
+        let (passed, env) = super::call_env(hangar_core::enums::Agent::Codex, &req, req.env.clone());
         let spec = process::Spec {
             program,
             args,
             cwd: Some(req.workdir.clone()),
-            clear_env: Some(req.grants.env.for_tool(hangar_core::enums::Agent::Codex)),
-            env: req.env.clone(),
+            clear_env: Some(passed),
+            env,
             stdin: Some(combined_prompt(&req)),
             timeout: req.timeout,
         };
