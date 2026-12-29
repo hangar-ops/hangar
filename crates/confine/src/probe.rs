@@ -108,15 +108,17 @@ pub fn later_checks(agent: hangar_core::enums::Agent) -> &'static [(&'static str
 /// The ids of the checks [`later_checks`] names, shared with their judges.
 pub const NO_TOOLS_CHECK: &str = "no-tools-read";
 pub const TOOLS_OFFERED_CHECK: &str = "tools-offered";
-pub const TOOLS_OFFERED_LABEL: &str = "A run is offered only the tools Hangar names";
+pub const TOOLS_OFFERED_LABEL: &str = "A run is offered only the built-in tools Hangar names";
 
 /// Judge what Claude Code offered the probe run, from the start line of its own transcript (`system`/`init`,
-/// its `tools`): only the built-in tools a run can be given (`executor::claude::run_tools`), the structured
-/// result, and MCP tools (Hangar's servers and the connectors, each still allowed or refused by name). Checked
-/// 2026-12-29, Claude Code 2.1.352: with `--tools` the start line lists only the named tools. A version that
-/// ignores the list fails here instead of running with more than Hangar gave it.
+/// its `tools`): only the built-in tools the probe can be given (`executor::claude::run_tools` without linked
+/// skills, which a probe never has), the structured result, and MCP tools (Hangar's servers and the
+/// connectors, each still allowed or refused by name by its own rule; this line says nothing about them).
+/// Checked 2026-12-29, Claude Code 2.1.352: with `--tools`, and with an MCP server attached, the start line
+/// lists only the named tools and the server's. A version that ignores the list fails here instead of running
+/// with more than Hangar gave it.
 pub fn judge_tools_offered(transcript: &str) -> CheckResult {
-    const MAY: &[&str] = &["Read", "Glob", "Grep", "Edit", "Write", "Bash", "ToolSearch", "WebFetch", "Skill", "StructuredOutput"];
+    const MAY: &[&str] = &["Read", "Glob", "Grep", "Edit", "Write", "Bash", "ToolSearch", "WebFetch", "StructuredOutput"];
     let make = |status, detail: String| check(TOOLS_OFFERED_CHECK, "tools", TOOLS_OFFERED_LABEL, status, detail);
     let init =
         transcript.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["type"] == "system" && v["subtype"] == "init");
@@ -3922,6 +3924,7 @@ NOT_ANTHROPIC_API_KEY=y
             judge_tools_offered(&init(&["Read", "Glob", "Grep", "Bash", "StructuredOutput", "mcp__hangar_knowledge_ab__knowledge_search"]));
         assert_eq!((ok.status, ok.detail.as_str()), (CheckStatus::Pass, "offered 6 tools, all named by Hangar"));
         let wide = judge_tools_offered(&init(&["Read", "Agent", "ListAgents", "ScheduleWakeup"]));
+        assert_eq!(judge_tools_offered(&init(&["Read", "Skill"])).status, CheckStatus::Fail, "a probe has no linked skill");
         assert_eq!(wide.status, CheckStatus::Fail);
         assert_eq!(wide.detail, "the tool also offered Agent, ListAgents, ScheduleWakeup");
         assert!(wide.remedy.is_some());

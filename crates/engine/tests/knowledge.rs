@@ -882,7 +882,7 @@ async fn a_big_reference_is_searchable_a_sentence_finds_its_best_sections_and_a_
     assert!(!text.contains("No section has all"), "every word matched: {text}");
     // A question in a sentence: no section has every word, so the ones with some come back, best first.
     let (text, err) = call("knowledge_search", json!({ "query": "where does marker_deep_reference live in the manual" }));
-    assert!(!err && text.starts_with("No section has all of those words; these have some of them, best first."), "{text}");
+    assert!(!err && text.starts_with("No section has all of those words; these match the closest ones, best first."), "{text}");
     assert!(text.contains("key: 0/big.md#Reference/Deep limits"), "{text}");
     let (text, _) = call("knowledge_search", json!({ "query": "zzqq_absent wwvv_absent" }));
     assert!(text.starts_with("Nothing matches. Try other words"), "{text}");
@@ -902,14 +902,19 @@ async fn a_big_reference_is_searchable_a_sentence_finds_its_best_sections_and_a_
         assert!(!err, "{part}");
         parts += 1;
         let Some(next) = part.split("the rest follows with from: ").nth(1) else {
-            assert!(part.starts_with("[from the knowledge pack") && part.contains(&format!("[from offset {from} of ")), "{part}");
+            assert!(part.starts_with("[from the knowledge pack") && part.contains(&format!("Shown from offset {from} of ")), "{part}");
             break;
         };
         from = next.split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse().ok()).expect("an offset");
         assert!(parts < 5, "it ends");
     }
     assert_eq!(parts, 2, "about 12 KB in 8 KB parts");
-    // `full` as a model may write it.
+    // `from` and `full` as a model may write them.
+    let (as_text, _) = call("knowledge_get", json!({ "pack": "notes", "key": "0/big.md#Reference/Deep limits", "from": "8192" }));
+    assert!(as_text.contains("Shown from offset 8192 of "), "{}", &as_text[as_text.len().saturating_sub(200)..]);
+    // A note is Hangar's, outside the fenced pack text.
+    let fence_end = as_text.rfind("```").expect("fenced");
+    assert!(as_text[fence_end..].contains("Shown from offset 8192"), "outside the fence");
     let (text, _) = call("knowledge_get", json!({ "pack": "notes", "key": "0/big.md#Reference/Deep limits", "full": "true" }));
     assert!(!text.contains("[cut at"), "{}", text.len());
     let (full, err) = call("knowledge_get", json!({ "pack": "notes", "key": "0/big.md#Reference/Deep limits", "full": true }));

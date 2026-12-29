@@ -955,6 +955,10 @@ pub struct Lookup {
     pub bytes: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// A search whose results have only some of its words: it does not answer an earlier search that found
+    /// nothing (the knowledge gaps, `gaps.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 /// The file of a run's searches that found nothing, beside its lookup log.
@@ -1028,6 +1032,7 @@ pub fn call(spec: &LookupSpec, ix: &KnowledgeIndex, name: &str, args: &serde_jso
         results: 0,
         bytes: 0,
         refused: None,
+        partial: false,
     };
     // A pack this run may not consult reads exactly like one that does not exist.
     let pack = |id: Option<&str>| spec.packs.iter().find(|p| Some(p.id.as_str()) == id);
@@ -1059,11 +1064,12 @@ pub fn call(spec: &LookupSpec, ix: &KnowledgeIndex, name: &str, args: &serde_jso
                 }
             }
             entry.results = hits.len();
+            entry.partial = partial;
             if hits.is_empty() {
                 return Ok("Nothing matches. Try other words, such as a name from the code or a heading's words.".into());
             }
             let mut out = if partial {
-                "No section has all of those words; these have some of them, best first.\n".to_string()
+                "No section has all of those words; these match the closest ones, best first.\n".to_string()
             } else {
                 String::new()
             };
@@ -1112,13 +1118,21 @@ pub fn call(spec: &LookupSpec, ix: &KnowledgeIndex, name: &str, args: &serde_jso
                 }
                 i
             };
-            let from = at(args.get("from").and_then(Value::as_u64).map_or(0, |f| usize::try_from(f).unwrap_or(usize::MAX)));
+            // `from` as the schema says, or as a model often writes it ("8192", 8192.0).
+            let from = args.get("from").and_then(|f| {
+                f.as_u64()
+                    .or_else(|| f.as_str().and_then(|t| t.trim().parse().ok()))
+                    .or_else(|| f.as_f64().filter(|x| *x >= 0.0 && x.fract() == 0.0).map(|x| x as u64))
+            });
+            let from = at(from.map_or(0, |f| usize::try_from(f).unwrap_or(usize::MAX)));
             let end = at(from.saturating_add(max));
-            let mut text = String::new();
+            let text = &whole[from..end];
+            // Hangar's notes on where the window is sit outside the pack's fenced text, so pack text cannot
+            // pass for one.
+            let mut notes = String::new();
             if from > 0 {
-                text.push_str(&format!("[from offset {from} of {}]\n", whole.len()));
+                notes.push_str(&format!("\nShown from offset {from} of {}.", whole.len()));
             }
-            text.push_str(&whole[from..end]);
             if end < whole.len() {
                 let full_too = if full { "" } else { ", or full: true for up to 32 KB at a time" };
                 let sections = if total > 1 {
@@ -1126,7 +1140,7 @@ pub fn call(spec: &LookupSpec, ix: &KnowledgeIndex, name: &str, args: &serde_jso
                 } else {
                     String::new()
                 };
-                text.push_str(&format!("\n[cut at {kb} KB: the rest follows with from: {end}{full_too}{sections}]"));
+                notes.push_str(&format!("\n[cut at {kb} KB: the rest follows with from: {end}{full_too}{sections}]"));
             }
             entry.results = 1;
             let names: Vec<String> = derived
@@ -1145,7 +1159,7 @@ pub fn call(spec: &LookupSpec, ix: &KnowledgeIndex, name: &str, args: &serde_jso
             // The key and title are pack text: inside the fence (#40 KNOW-F02).
             let head =
                 format!("key: {}\n{} (changed at generation {})\n", n.key.replace('\n', " "), n.title.replace('\n', " "), n.changed_gen);
-            Ok(format!("{}{also}", fenced(p, Some(&n.key), n.changed_gen, &format!("{head}{text}"))))
+            Ok(format!("{}{notes}{also}", fenced(p, Some(&n.key), n.changed_gen, &format!("{head}{text}"))))
         }
         "knowledge_outline" => {
             let p = pack(s("pack").as_deref()).ok_or("there is no such knowledge pack here")?;

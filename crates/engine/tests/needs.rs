@@ -286,7 +286,7 @@ async fn a_tool_verified_before_newer_checks_is_named_until_verified_again() {
             // Added for #72.
             "The desktop session bus cannot be reached",
             // Added with the named tool list (2026-12-29).
-            "A run is offered only the tools Hangar names"
+            "A run is offered only the built-in tools Hangar names"
         ]
     );
     let needs = e.needs().await;

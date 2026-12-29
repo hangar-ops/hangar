@@ -125,7 +125,9 @@ pub fn system_prompt(r: &Resolved<'_>, actions: &[OfferedAction<'_>], agent: Opt
         // How to look things up cheaply (measured 2026-12-29: whole-file reads and sentence-long searches were
         // most of what a lookup run read; paths runs that searched with shell redirection were refused).
         let lookup = r.knowledge.iter().any(|k| k.spec.access.lookup());
-        let folders = agent == Some(Agent::Claude) && r.knowledge.iter().any(|k| k.spec.access.paths());
+        // A folder is listed above only for a `paths` pack's non-GitHub sources: the hint goes with one.
+        let folders = agent == Some(Agent::Claude)
+            && r.knowledge.iter().any(|k| k.spec.access.paths() && k.spec.sources.iter().any(|src| src.kind() != "github"));
         if lookup || folders {
             s.push_str("\n### Looking things up\n");
         }

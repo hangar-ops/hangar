@@ -395,9 +395,11 @@ const COMMON_WORDS: &[&str] = &[
 /// ranked, so a section with the rarer words comes first. Common words are left out. `None` for a single word
 /// (it would be the same search) or when only common words are left.
 pub fn fts_query_any(q: &str) -> Option<String> {
-    let all = fts_terms(q);
+    let q: String = q.chars().take(MAX_QUERY).collect();
+    let all: Vec<&str> = q.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|t| !t.is_empty()).collect();
+    // Common words go before the cap of 12, so a long question keeps the words it is about.
     let terms: Vec<String> =
-        all.iter().filter(|t| !COMMON_WORDS.contains(&t.to_lowercase().as_str())).map(|t| format!("\"{t}\"")).collect();
+        all.iter().filter(|t| !COMMON_WORDS.contains(&t.to_lowercase().as_str())).take(MAX_TERMS).map(|t| format!("\"{t}\"")).collect();
     (all.len() > 1 && !terms.is_empty()).then(|| terms.join(" OR "))
 }
 
@@ -1225,6 +1227,8 @@ mod tests {
         assert_eq!(fts_query_any("Where does the manual describe rollback").as_deref(), Some("\"manual\" OR \"describe\" OR \"rollback\""));
         assert_eq!(fts_query_any("what is the"), None, "only common words");
         assert_eq!(fts_query_any("how rollback").as_deref(), Some("\"rollback\""), "one word left is still a wider search");
+        let long = format!("{} rollback", "what is the way that this one does it in the end of all ".repeat(2));
+        assert!(fts_query_any(&long).is_some_and(|q| q.ends_with("\"rollback\"")), "the word it is about survives the cap");
         assert_eq!(fts_query_any("one"), None, "one word is the same search");
         assert_eq!(fts_query_any(" ** "), None);
     }

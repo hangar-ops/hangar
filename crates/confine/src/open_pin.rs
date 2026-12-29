@@ -106,8 +106,21 @@ fn the_claude_code_arguments_add_only_the_tool_list() {
     let a = claude_args(&claude(), sys);
     let after = |flag: &str| a.iter().position(|x| x == flag).and_then(|i| a.get(i + 1)).map(String::as_str);
     assert_eq!(after("--tools"), Some("Read,Glob,Grep,Edit,Write,Bash,ToolSearch,WebFetch"), "two hosts: WebFetch");
-    assert_eq!(a.iter().filter(|x| *x == "--disable-slash-commands").count(), 1, "no linked skills");
-    assert_eq!(a.iter().filter(|x| *x == "--exclude-dynamic-system-prompt-sections").count(), 1);
+    let once = |args: &[String]| {
+        for flag in ["--tools", "--disable-slash-commands", "--exclude-dynamic-system-prompt-sections", "--settings"] {
+            assert_eq!(args.iter().filter(|x| *x == flag).count(), 1, "{flag} once");
+        }
+    };
+    once(&a);
+    // The same with any host, and with none: the pins above set the list aside, so it is checked here exactly.
+    let any = claude_args(&with_request(claude_spec(), any_network(), false), sys);
+    once(&any);
+    assert_eq!(any[any.iter().position(|x| x == "--tools").expect("tools") + 1], "Read,Glob,Grep,Edit,Write,Bash,ToolSearch,WebFetch");
+    let mut offline = grants();
+    offline.network = Network::Hosts(Default::default());
+    let off = claude_args(&with_request(claude_spec(), offline, false), sys);
+    once(&off);
+    assert_eq!(off[off.iter().position(|x| x == "--tools").expect("tools") + 1], "Read,Glob,Grep,Edit,Write,Bash,ToolSearch");
     let none = claude_args(&with_request(claude_spec(), grants(), true), sys);
     let at = none.iter().position(|x| x == "--tools").expect("--tools");
     assert_eq!((none[at - 1].as_str(), none[at + 1].as_str()), ("--disable-slash-commands", ""), "no tools at all");

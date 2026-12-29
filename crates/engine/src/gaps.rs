@@ -86,7 +86,7 @@ impl<S: crate::Scope> Engine<S> {
             .collect();
         let searches: Vec<Searched> = crate::kindex::lookups(self.layout().root(), &run.id)
             .into_iter()
-            .filter(|l| l.tool == "knowledge_search" && l.refused.is_none())
+            .filter(|l| l.tool == "knowledge_search" && l.refused.is_none() && !l.partial)
             .map(|l| Searched { at: l.at, pack: l.pack, results: l.results })
             .collect();
         // One row per group: the same words searched again in the run add

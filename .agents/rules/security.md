@@ -147,7 +147,7 @@
   passed only when the run has no linked skill (`executor::claude::run_tools`, `linked_skills`).
   `--exclude-dynamic-system-prompt-sections` moves the working folder out of the shared prompt. An older Claude Code
   that does not know an option fails with `error: unknown option`, which the run reports as "update Claude Code".
-  Verify safety's "A run is offered only the tools Hangar names" line reads the probe run's own start line
+  Verify safety's "A run is offered only the built-in tools Hangar names" line reads the probe run's own start line
   (`probe::judge_tools_offered`).
 - No-tools calls (Fix…, triage, descriptions, Describe it), checked 2026-12-19 (#33):
   - **Claude Code** (`--tools ""`) reads nothing.
