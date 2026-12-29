@@ -43,7 +43,7 @@ sources:
   - { type: dir, path: ~/Documents/app-notes }
 ```
 
-Hangar reads Markdown and other text files, splitting each Markdown file into sections by heading. It skips binary files, files over 256 KB, and files named like secrets (`.env`, keys, credentials). The pack's page in the app (**Library**, then **Knowledge**) lists what was indexed and what was skipped and why. Press **Reindex** there after you change the source by hand.
+Hangar reads Markdown and other text files, splitting each Markdown file into sections by heading. It skips binary files, files over 256 KB (Markdown files may be up to 4 MB, since each is read a section at a time), and files named like secrets (`.env`, keys, credentials). The pack's page in the app (**Library**, then **Knowledge**) lists what was indexed and what was skipped and why. Press **Reindex** there after you change the source by hand.
 
 ## Step 2: the automation
 

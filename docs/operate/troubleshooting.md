@@ -205,7 +205,7 @@ Could not open a browser: run `hangar open --print` and paste the link into one.
 
 ### A file is not in the knowledge index
 
-**Cause.** The index skips files over 256 KB, binary or non-UTF-8 files, files named like secrets (`.env`, `*.pem`, `credentials*` and so on), hidden files other than common tool settings (such as `.gitignore`), symlinks, files that runs are denied, anything past 20,000 files per pack and 64 MB of text per pack. The Knowledge page lists what was skipped and why: for a big file it says `over 256 KB`. A pack whose folder holds a git login is not indexed at all, and the page says so.
+**Cause.** The index skips files over 256 KB (Markdown in a local folder or clone: over 4 MB), binary or non-UTF-8 files, files named like secrets (`.env`, `*.pem`, `credentials*` and so on), hidden files other than common tool settings (such as `.gitignore`), symlinks, files that runs are denied, anything past 20,000 files per pack and 64 MB of text per pack. The Knowledge page lists what was skipped and why: for a big file it says `over 256 KB` or `over 4 MB`. A pack whose folder holds a git login is not indexed at all, and the page says so.
 
 **Fix.** Split a large file, or point the pack at a smaller part of the source. Move a secret file out of the folder. Then press **Reindex** on the page. The limits are in [Knowledge](../definitions.md#knowledgeyaml).
 

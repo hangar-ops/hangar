@@ -122,6 +122,19 @@ pub fn system_prompt(r: &Resolved<'_>, actions: &[OfferedAction<'_>], agent: Opt
                 let _ = writeln!(s, "  - {}: {where_}", src.kind());
             }
         }
+        // How to look things up cheaply (measured 2026-12-29: whole-file reads and sentence-long searches were
+        // most of what a lookup run read; paths runs that searched with shell redirection were refused).
+        let lookup = r.knowledge.iter().any(|k| k.spec.access.lookup());
+        let folders = agent == Some(Agent::Claude) && r.knowledge.iter().any(|k| k.spec.access.paths());
+        if lookup || folders {
+            s.push_str("\n### Looking things up\n");
+        }
+        if lookup {
+            s.push_str("- In a pack you look up: search with two or three distinctive words (a name from the code, a heading's words), then open the section key the search returned, not its whole file.\n");
+        }
+        if folders {
+            s.push_str("- In a pack's folders: search with the Grep and Glob tools (Read opens a file, not a folder); in the shell, keep to plain read-only commands inside those folders, with no redirection.\n");
+        }
     }
     if !r.skills.is_empty() {
         // Claude Code loads the workspace's skills itself; Codex and Antigravity are told where
@@ -433,6 +446,26 @@ mod tests {
         ] {
             assert!(s.contains(needle), "missing {needle:?} in:\n{s}");
         }
+        // A `paths` pack: Claude Code is told how to search a folder; the lookup line is for `lookup` packs only.
+        assert!(s.contains("### Looking things up\n- In a pack's folders: search with the Grep and Glob tools"), "{s}");
+        assert!(!s.contains("search with two or three distinctive words"), "{s}");
+        assert!(!system_prompt(&r, &actions, Some(Agent::Codex)).contains("Grep and Glob"), "Codex has its own tools");
+    }
+
+    #[test]
+    fn a_lookup_pack_comes_with_how_to_look_things_up() {
+        let (t, _) = home();
+        std::fs::write(
+            t.path().join("knowledge/repo/knowledge.yaml"),
+            "name: Repo\npurpose: How the code works.\nsources: [{ type: dir, path: /src }]\naccess: lookup\n",
+        )
+        .expect("write");
+        let reg = Registry::load(t.path());
+        assert!(reg.problems.is_empty(), "{:#?}", reg.problems);
+        let r = reg.resolve("vote").expect("resolves");
+        let s = system_prompt(&r, &[], Some(Agent::Claude));
+        assert!(s.contains("then open the section key the search returned, not its whole file"), "{s}");
+        assert!(!s.contains("Grep and Glob"), "no folder to search: {s}");
     }
 
     #[test]

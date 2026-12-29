@@ -79,8 +79,8 @@ tags: [handbook]
 
 **What `lookup` gives the agent.** A keyword full-text search over an index Hangar builds, and tools to read from it:
 
-- `knowledge_search` finds sections by words (up to 20 at a time).
-- `knowledge_get` returns a document or one section, at most 32 KB.
+- `knowledge_search` finds sections by words (up to 20 at a time). When no section has every word, it returns the sections with the most of them, and says so.
+- `knowledge_get` returns a document or one section, at most 8 KB, or 32 KB when the run asks for the full text.
 - `knowledge_outline` lists a document's headings.
 - `knowledge_changed_since` asks only for what changed since a version it already saw, which suits follow-ups on the same case.
 - `knowledge_links` shows what a Markdown document links to and what links to it.
@@ -102,13 +102,13 @@ The index never reads these, and the Knowledge page lists what was skipped and w
 
 | Limit | Value |
 |---|---|
-| File size | Files over 256 KB are skipped. |
+| File size | Files over 256 KB are skipped. A Markdown file in a local folder or clone may be up to 4 MB, since it is split into sections by heading. |
 | Files and text per pack | At most 20,000 files or 64 MB of text. |
 | Kinds of file | Binary and non-UTF-8 files are skipped. Only regular files are read, and no symlink is followed. |
 | Secrets by name | Files named like secrets are skipped: `.env*`, key files (`*.pem`, `*.key`, ...), `credentials*`, `*.tfstate`, `.npmrc` and the like, and every hidden file except plain settings such as `.gitignore`. A Markdown file is never skipped for being about secrets. |
 | Folders | Hidden folders (`.git` too), `node_modules`, `target`, `dist`, `__pycache__` and `venv` are not walked. |
 | A web page (`url`) | `https` only, at most 2 MB, no redirects, public addresses only. |
-| One lookup | `knowledge_get` returns at most 32 KB, and `knowledge_search` at most 20 sections, at most 3 from one document. |
+| One lookup | `knowledge_get` returns at most 8 KB (32 KB with `full: true`), and `knowledge_search` at most 20 sections, at most 3 from one document. |
 | Remote reads per refresh | Drive: 25 documents. Confluence and Notion: 25 pages. GitHub folders: 300 files. The rest follow at the next refresh. |
 
 Hangar also does not index a pack at all, and the Knowledge page says why, when:

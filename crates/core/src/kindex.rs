@@ -10,6 +10,14 @@ use sha2::Digest as _;
 
 /// The largest file read.
 pub const MAX_FILE: u64 = 256 * 1024;
+/// The largest Markdown file read from a local folder or clone: it is split into sections by heading, so a big
+/// reference is still found and read a section at a time.
+pub const MAX_MARKDOWN_FILE: u64 = 4 * 1024 * 1024;
+
+/// The largest file of this name a local walk reads, and why it is skipped past it.
+pub fn max_file(name: &str) -> (u64, &'static str) {
+    if is_markdown(name) { (MAX_MARKDOWN_FILE, "over 4 MB") } else { (MAX_FILE, "over 256 KB") }
+}
 /// Files read per pack; the rest are skipped and counted.
 pub const MAX_FILES: usize = 20_000;
 /// Text read per pack.
@@ -373,6 +381,24 @@ pub fn fts_terms(q: &str) -> Vec<String> {
 pub fn fts_query(q: &str) -> Option<String> {
     let terms: Vec<String> = fts_terms(q).iter().map(|t| format!("\"{t}\"")).collect();
     (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+/// Words a question is made of rather than about: left out of [`fts_query_any`], where they would match nearly
+/// every section.
+const COMMON_WORDS: &[&str] = &[
+    "a", "about", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "did", "for", "from", "how", "i", "if", "in", "into",
+    "is", "it", "its", "much", "many", "my", "of", "on", "or", "our", "should", "so", "than", "that", "the", "their", "then", "there",
+    "these", "this", "those", "to", "was", "we", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your",
+];
+
+/// The words of a search that is more than one word where any may match, for when no section has them all:
+/// ranked, so a section with the rarer words comes first. Common words are left out. `None` for a single word
+/// (it would be the same search) or when only common words are left.
+pub fn fts_query_any(q: &str) -> Option<String> {
+    let all = fts_terms(q);
+    let terms: Vec<String> =
+        all.iter().filter(|t| !COMMON_WORDS.contains(&t.to_lowercase().as_str())).map(|t| format!("\"{t}\"")).collect();
+    (all.len() > 1 && !terms.is_empty()).then(|| terms.join(" OR "))
 }
 
 /// Whether a character is invisible or reorders text (zero-width, bidi
@@ -1194,6 +1220,21 @@ mod tests {
         );
         assert_eq!(fts_query("  ** :: \"\" "), None);
         assert_eq!(fts_query(&"a ".repeat(100)).map(|q| q.matches('"').count() / 2), Some(MAX_TERMS));
+        // Any of the words, each still quoted: `OR` typed in the search stays a word.
+        assert_eq!(fts_query_any("knowledge index OR limit").as_deref(), Some("\"knowledge\" OR \"index\" OR \"limit\""));
+        assert_eq!(fts_query_any("Where does the manual describe rollback").as_deref(), Some("\"manual\" OR \"describe\" OR \"rollback\""));
+        assert_eq!(fts_query_any("what is the"), None, "only common words");
+        assert_eq!(fts_query_any("how rollback").as_deref(), Some("\"rollback\""), "one word left is still a wider search");
+        assert_eq!(fts_query_any("one"), None, "one word is the same search");
+        assert_eq!(fts_query_any(" ** "), None);
+    }
+
+    #[test]
+    fn markdown_may_be_bigger_than_other_files() {
+        assert_eq!(max_file("docs/Reference.MD"), (MAX_MARKDOWN_FILE, "over 4 MB"));
+        assert_eq!(max_file("notes.markdown").0, MAX_MARKDOWN_FILE);
+        assert_eq!(max_file("main.rs"), (MAX_FILE, "over 256 KB"));
+        assert_eq!(max_file("data.txt").0, MAX_FILE);
     }
 
     #[test]

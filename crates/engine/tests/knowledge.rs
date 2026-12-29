@@ -733,7 +733,15 @@ async fn a_long_code_file_is_read_whole_up_to_the_limit_and_one_file_never_fills
     let snap = hangar_store::KnowledgeIndex::open_read_only(&spec.db).expect("snapshot");
     let call = |name: &str, args: Value| hangar_engine::kindex::call(&spec, &snap, name, args.as_object().expect("object"));
     let (whole, _) = call("knowledge_get", json!({ "pack": "notes", "key": "0/src/big.rs" }));
-    assert!(whole.contains("more section(s) of this file; see knowledge_outline"), "{}", &whole[whole.len().saturating_sub(300)..]);
+    assert!(
+        whole.contains("[cut at 8 KB: the rest follows with from: ")
+            && whole
+                .contains(", or full: true for up to 32 KB at a time; or open one of its 40 sections by its key from knowledge_outline]"),
+        "{}",
+        &whole[whole.len().saturating_sub(300)..]
+    );
+    let (full, _) = call("knowledge_get", json!({ "pack": "notes", "key": "0/src/big.rs", "full": true }));
+    assert!(full.len() > 3 * whole.len() && full.contains("[cut at 32 KB: ") && !full.contains("full: true"), "{}", full.len());
     let (found, _) = call("knowledge_search", json!({ "query": "scheduler work", "limit": 20 }));
     assert_eq!(found.matches("key: 0/src/big.rs#").count(), hangar_store::HITS_PER_DOC, "{found}");
 }
@@ -838,4 +846,74 @@ async fn a_cancelled_derive_does_not_leave_the_pack_deriving() {
     h.exec.push(answer("one", 0.01)).push(answer("two", 0.01));
     let made = e.derive_pack("notes", true).await.expect("not refused as already being derived");
     assert_eq!(made.made, 2, "{made:?}");
+}
+
+#[tokio::test]
+async fn a_big_reference_is_searchable_a_sentence_finds_its_best_sections_and_a_read_is_small() {
+    let h = harness("lookup");
+    let e = &h.e;
+    // Over the 256 KB a code file may be, under the 4 MB a Markdown file may be: split by heading, not skipped.
+    let filler = "Plain words about nothing in particular, repeated to make the file big.\n".repeat(80);
+    let mut big = String::from("# Reference\n\n");
+    for i in 0..60 {
+        big.push_str(&format!("## Part {i}\n\n{filler}\n"));
+    }
+    big.push_str(&format!("## Deep limits\n\nmarker_deep_reference lives here.\n\n{}\n", "x ".repeat(6000)));
+    assert!(big.len() as u64 > hangar_core::kindex::MAX_FILE, "{}", big.len());
+    write(h.notes.path(), "big.md", &big);
+    write(h.notes.path(), "huge.md", &"y\n".repeat(2_200_000));
+    e.index_pack("notes").await.expect("indexed");
+    let why = |k: &str| skipped(e, "notes").into_iter().find(|(key, _)| key == k).map(|(_, w)| w);
+    assert_eq!(why("0/big.md"), None, "indexed");
+    assert_eq!(why("0/huge.md").as_deref(), Some("over 4 MB"));
+    assert_eq!(why("0/big.txt").as_deref(), Some("over 256 KB"), "other files keep the 256 KB limit");
+
+    h.exec.push_json(json!({ "summary": "looked" }));
+    let run = settle(e, &e.start_run("a", StartRun::manual(Map::new())).await.expect("starts").id).await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{:?}", run.error);
+    let reg = e.registry();
+    let ks = e.prepare_lookup(&run.id, &[&reg.knowledge["notes"]], "/bin/hangar".into()).await.expect("prepared").expect("a server");
+    let spec: hangar_engine::kindex::LookupSpec = serde_json::from_slice(&std::fs::read(&ks.spec).expect("spec")).expect("json");
+    let ix = hangar_store::KnowledgeIndex::open_read_only(&spec.db).expect("snapshot");
+    let call = |name: &str, args: Value| hangar_engine::kindex::call(&spec, &ix, name, args.as_object().expect("object"));
+
+    let (text, err) = call("knowledge_search", json!({ "query": "marker_deep_reference" }));
+    assert!(!err && text.contains("key: 0/big.md#Reference/Deep limits"), "{text}");
+    assert!(!text.contains("No section has all"), "every word matched: {text}");
+    // A question in a sentence: no section has every word, so the ones with some come back, best first.
+    let (text, err) = call("knowledge_search", json!({ "query": "where does marker_deep_reference live in the manual" }));
+    assert!(!err && text.starts_with("No section has all of those words; these have some of them, best first."), "{text}");
+    assert!(text.contains("key: 0/big.md#Reference/Deep limits"), "{text}");
+    let (text, _) = call("knowledge_search", json!({ "query": "zzqq_absent wwvv_absent" }));
+    assert!(text.starts_with("Nothing matches. Try other words"), "{text}");
+
+    // A read is 8 KB unless the full text is asked for, which is at most 32 KB.
+    let (text, err) = call("knowledge_get", json!({ "pack": "notes", "key": "0/big.md#Reference/Deep limits" }));
+    assert!(
+        !err && text.contains("marker_deep_reference") && text.contains("[cut at 8 KB: the rest follows with from: "),
+        "{}",
+        text.len()
+    );
+    assert!(text.len() < 9 * 1024, "{}", text.len());
+    // ... and the rest of a long section is read from where the note says, to its end.
+    let (mut from, mut parts) = (0_u64, 0);
+    loop {
+        let (part, err) = call("knowledge_get", json!({ "pack": "notes", "key": "0/big.md#Reference/Deep limits", "from": from }));
+        assert!(!err, "{part}");
+        parts += 1;
+        let Some(next) = part.split("the rest follows with from: ").nth(1) else {
+            assert!(part.starts_with("[from the knowledge pack") && part.contains(&format!("[from offset {from} of ")), "{part}");
+            break;
+        };
+        from = next.split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse().ok()).expect("an offset");
+        assert!(parts < 5, "it ends");
+    }
+    assert_eq!(parts, 2, "about 12 KB in 8 KB parts");
+    // `full` as a model may write it.
+    let (text, _) = call("knowledge_get", json!({ "pack": "notes", "key": "0/big.md#Reference/Deep limits", "full": "true" }));
+    assert!(!text.contains("[cut at"), "{}", text.len());
+    let (full, err) = call("knowledge_get", json!({ "pack": "notes", "key": "0/big.md#Reference/Deep limits", "full": true }));
+    assert!(!err && full.len() > 11 * 1024 && !full.contains("[cut at"), "{}", full.len());
+    let (small, _) = call("knowledge_get", json!({ "pack": "notes", "key": "0/guide.md#Install/On macOS" }));
+    assert!(!small.contains("[cut at"), "a small section is whole: {small}");
 }
