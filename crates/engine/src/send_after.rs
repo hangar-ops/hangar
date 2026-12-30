@@ -1083,7 +1083,7 @@ impl<S: crate::Scope> Engine<S> {
                 subject: Some(text("draft")),
                 title: format!("Send unless you stop it for {name} in {} went back to approval", a.spec.name),
                 detail: format!(
-                    "{}. It is offered again after {} more drafts you approve unchanged.",
+                    "{}. It is offered again after at least {} more drafts you approve unchanged (more while changed ones are in its record).",
                     one_line(&text("why"), 160),
                     core::DEFAULT_AFTER
                 ),
@@ -1162,6 +1162,8 @@ pub struct SendAfterView {
     /// Since it was applied: sent because nobody stopped them, and stopped.
     pub since: Option<(usize, usize)>,
     pub reverted: Option<String>,
+    /// The whole record since the print, for a pending offer whose record holds a change.
+    pub tally: Option<crate::autopilot::RecordTally>,
 }
 
 /// A delayed send that is on, for the note on its action's page.
@@ -1256,8 +1258,12 @@ impl<S: crate::Scope> Engine<S> {
             PrintNow::Print(p) => p,
             PrintNow::Unsettled { why, .. } => return Ok(Err(why)),
         };
-        let streak = hangar_core::autopilot::streak(self.autopilot_steps(automation_id, action).await?, &print);
-        Ok(core::offer(&streak, core::DEFAULT_AFTER))
+        let steps = self.autopilot_steps(automation_id, action).await?;
+        // The streak earns it; the whole record since the print must be as convincing (each change asks for more).
+        let tally = hangar_core::autopilot::tally(&steps, &print);
+        let streak = hangar_core::autopilot::streak(steps, &print);
+        Ok(core::offer(&streak, core::DEFAULT_AFTER)
+            .and_then(|o| hangar_core::autopilot::convinces(tally, core::DEFAULT_AFTER).map(|()| o)))
     }
 
     /// Offer a delayed send for one action, when the owner's decisions earn it (once: never while one is open, never
@@ -1348,9 +1354,13 @@ impl<S: crate::Scope> Engine<S> {
             (Ok(PrintNow::Unsettled { why, transient }), _) => return (!transient).then_some(why),
             _ => return Some("it could not be checked again".into()),
         };
+        let tally = hangar_core::autopilot::tally(&steps, &print);
         let streak = hangar_core::autopilot::streak(steps, &print);
         if streak.rows.len() < core::DEFAULT_AFTER {
             return Some(streak.ended_by.map_or_else(|| "the record is shorter now".into(), |w| format!("the record ended: {w}")));
+        }
+        if let Err(why) = hangar_core::autopilot::convinces(tally, core::DEFAULT_AFTER) {
+            return Some(why);
         }
         let outside = streak.rows.iter().any(|r| {
             let t = DraftText {
@@ -1392,6 +1402,7 @@ impl<S: crate::Scope> Engine<S> {
             _ => None,
         };
         let reverted = s.reason.clone().filter(|r| r.starts_with(core::REVERTED));
+        let tally = self.pending_tally(s, &action, core::DEFAULT_AFTER).await;
         Some(SendAfterView {
             action,
             action_name,
@@ -1405,6 +1416,7 @@ impl<S: crate::Scope> Engine<S> {
             delay: spec.delay_words(),
             since,
             reverted,
+            tally,
         })
     }
 

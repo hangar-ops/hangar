@@ -386,7 +386,7 @@ async fn evals_shadow_runs_re_runs_and_automatic_sends_never_count() {
 }
 
 #[tokio::test]
-async fn an_edit_in_the_middle_of_the_record_means_ten_new_ones_are_needed() {
+async fn an_edit_in_the_middle_of_the_record_means_ten_new_ones_and_a_record_as_sure_as_ten_in_a_row() {
     let h = harness();
     record(&h, 6, 20).await;
     decide(&h, 8, Opt { edited: true, ..Default::default() }).await;
@@ -394,8 +394,25 @@ async fn an_edit_in_the_middle_of_the_record_means_ten_new_ones_are_needed() {
         decide(&h, 7 - i / 2, Opt::default()).await;
     }
     assert!(offered(&h, "note").await.is_none(), "only nine since the edit");
+    decide(&h, 3, Opt::default()).await;
+    // Ten in a row since the edit, but 16 of 17 since the print: one change asks for 22 unchanged in all.
+    assert!(offered(&h, "note").await.is_none(), "the whole record is not yet as sure as ten in a row");
+    for _ in 0..5 {
+        decide(&h, 0, Opt::default()).await;
+    }
+    assert!(offered(&h, "note").await.is_none(), "21 of 22: one short");
     decide(&h, 0, Opt::default()).await;
-    assert!(offered(&h, "note").await.is_some());
+    let v = offered(&h, "note").await.expect("offered once the record is as sure");
+    let tally = v.autopilot.as_ref().and_then(|a| a.tally).expect("the whole record is shown");
+    assert_eq!((tally.as_written, tally.not, tally.after), (22, 1, 10));
+}
+
+#[tokio::test]
+async fn a_clean_record_is_offered_at_its_streak_as_before() {
+    let h = harness();
+    record(&h, 10, 20).await;
+    let v = offered(&h, "note").await.expect("offered at ten");
+    assert_eq!(v.autopilot.as_ref().and_then(|a| a.tally), None, "nothing changed in it: nothing more to show");
 }
 
 #[tokio::test]

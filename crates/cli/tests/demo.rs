@@ -13,7 +13,7 @@ async fn hangar_test_seeds_the_whole_story_offline() {
     let dir = t.path().join("demo");
     let out = Command::new(env!("CARGO_BIN_EXE_hangar")).args(["test", "--no-serve", "--dir"]).arg(&dir).output().expect("runs");
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("Seeded 82 runs"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Seeded 95 runs"), "{}", String::from_utf8_lossy(&out.stdout));
 
     let engine = Engine::builder(&dir).build().expect("opens the demo home");
     let store = engine.store();
@@ -138,6 +138,16 @@ async fn hangar_test_seeds_the_whole_story_offline() {
     // roadmap reply that could have gone on its own waits.
     let storage = runs.iter().find(|r| r.title.contains("Split the storage backends")).expect("the storage review");
     assert!(storage.context.table.as_ref().is_some_and(|t| t[0].about == ["storage", "backends"]), "{:?}", storage.context.table);
+    // The digest's autopilot offer: ten in a row, and with the edit in its record 22 of 23 as written in all.
+    let offer = engine
+        .suggestions(Some("pr-digest"), &[hangar_core::tune::SuggestionStatus::Pending])
+        .await
+        .expect("suggestions")
+        .into_iter()
+        .find(|s| s.suggestion.facet == "autopilot.digest-note")
+        .expect("the autopilot offer");
+    let tally = offer.autopilot.and_then(|a| a.tally).expect("the whole record");
+    assert_eq!((tally.as_written, tally.not, tally.after), (22, 1, 10));
     let held = drafts.iter().find(|d| d.subject.as_deref() == Some("Re: [DISCUSS] The 2027 roadmap")).expect("the held reply");
     assert!(held.status == DraftStatus::Pending && held.outcome.as_deref().is_some_and(|o| o.starts_with("Held by your decision table")));
     let refused = drafts

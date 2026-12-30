@@ -168,9 +168,14 @@ explainable, and the measure held (the eval gate, below).
 **Decision table (done 2026-12-30):** the owner's standing rules, made from their
 own decisions (Make it a rule… on a precedent) or written by hand: when every word
 of a row is in the case, hold a draft for the owner, never propose one, or tell the
-run. Rows only restrict. Next: a Bayesian check on earned autopilot and send-after
-offers (a posterior on approvals as written, on top of the streak), then a draft
-check against the table and precedents before a draft reaches the Inbox.
+run. Rows only restrict.
+
+**A Bayesian record for offers (done 2026-12-30):** earned autopilot and send
+unless you stop it still need their streak, and now also a whole record since the
+print as convincing as that streak alone (a Beta belief that 9 in 10 drafts go out
+as written): a clean streak is offered as before, a record with changes in it asks
+for more unchanged drafts. It only withholds. Next: a draft check against the
+decision table and precedents before a draft reaches the Inbox.
 
 ### 5. Budgets and a cost ledger (#5, done)
 

@@ -121,6 +121,15 @@ pub struct RecordLine {
     pub at: DateTime<Utc>,
 }
 
+/// The whole record behind a pending offer, when a draft in it was changed: what it took to be as sure as `after`
+/// unchanged in a row.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct RecordTally {
+    pub as_written: usize,
+    pub not: usize,
+    pub after: usize,
+}
+
 /// What an autopilot suggestion shows besides the change.
 #[derive(Debug, Clone, Serialize)]
 pub struct AutopilotView {
@@ -141,6 +150,8 @@ pub struct AutopilotView {
     pub since: Option<(usize, usize)>,
     /// Why Hangar switched it back, when it did.
     pub reverted: Option<String>,
+    /// The whole record since the print, for a pending offer whose record holds a change.
+    pub tally: Option<RecordTally>,
 }
 
 /// An autopilot that is on, for the "auto since" note on an action.
@@ -253,20 +264,26 @@ impl<S: crate::Scope> Engine<S> {
             }
             let mine = signals.get(&d.id).cloned().unwrap_or_default();
             let has = |k: SignalKind| mine.iter().find(|(s, _)| *s == k).map(|(_, at)| *at);
+            let print = || run.and_then(|r| r.context.print.clone());
             let from_flagged = run.is_some_and(|r| suspect.contains(&r.id) || r.case_id.as_ref().is_some_and(|c| flagged.contains(c)));
             // Only a real send counts: a draft only saved in an outbox (`Drafted`) is no trust in sending.
             let step = match d.status {
-                DraftStatus::Rejected => has(SignalKind::DraftRejected).map(|at| (at, Step::Break("you rejected a draft".into()))),
-                DraftStatus::Sent if from_flagged => {
-                    Some((decided, Step::Break("a draft came from a run that tripped, or from a flagged case".into())))
+                DraftStatus::Rejected => {
+                    has(SignalKind::DraftRejected).map(|at| (at, Step::Break { why: "you rejected a draft".into(), print: print() }))
                 }
+                DraftStatus::Sent if from_flagged => Some((
+                    decided,
+                    Step::Break { why: "a draft came from a run that tripped, or from a flagged case".into(), print: print() },
+                )),
                 DraftStatus::Sent if undone.contains_key(&d.id) => {
-                    Some((undone[&d.id], Step::Break("you undid a draft in its window".into())))
+                    Some((undone[&d.id], Step::Break { why: "you undid a draft in its window".into(), print: print() }))
                 }
                 DraftStatus::Sent if has(SignalKind::DraftEdited).is_some() => {
-                    has(SignalKind::DraftEdited).map(|at| (at, Step::Break("you edited a draft".into())))
+                    has(SignalKind::DraftEdited).map(|at| (at, Step::Break { why: "you edited a draft".into(), print: print() }))
                 }
-                DraftStatus::Sent if !d.changed.is_empty() => Some((decided, Step::Break("the outbox changed a sent text".into()))),
+                DraftStatus::Sent if !d.changed.is_empty() => {
+                    Some((decided, Step::Break { why: "the outbox changed a sent text".into(), print: print() }))
+                }
                 DraftStatus::Sent => has(SignalKind::DraftAsWritten).map(|at| {
                     (
                         at,
@@ -344,8 +361,11 @@ impl<S: crate::Scope> Engine<S> {
             PrintNow::Unsettled { why, .. } => return Ok(Err(why)),
         };
         let after = reg.automations.get(automation_id).map_or(core::DEFAULT_AFTER, |a| a.spec.analyse.autopilot_after());
-        let streak = core::streak(self.autopilot_steps(automation_id, action).await?, &print);
-        Ok(core::offer(&streak, after))
+        let steps = self.autopilot_steps(automation_id, action).await?;
+        // The streak earns it; the whole record since the print must be as convincing (each change asks for more).
+        let tally = core::tally(&steps, &print);
+        let streak = core::streak(steps, &print);
+        Ok(core::offer(&streak, after).and_then(|o| core::convinces(tally, after).map(|()| o)))
     }
 
     /// Offer an autopilot for one action of one automation, when the owner's
@@ -473,10 +493,14 @@ impl<S: crate::Scope> Engine<S> {
             (Ok(PrintNow::Unsettled { why, transient }), _) => return (!transient).then_some(why),
             _ => return Some("it could not be checked again".into()),
         };
+        let tally = core::tally(&steps, &print);
         let streak = core::streak(steps, &print);
         let after = reg.automations.get(&s.automation_id).map_or(core::DEFAULT_AFTER, |a| a.spec.analyse.autopilot_after());
         if streak.rows.len() < after {
             return Some(streak.ended_by.map_or_else(|| "the record is shorter now".into(), |w| format!("the record ended: {w}")));
+        }
+        if let Err(why) = core::convinces(tally, after) {
+            return Some(why);
         }
         let outside = streak.rows.iter().any(|r| {
             let t = DraftText {
@@ -493,6 +517,18 @@ impl<S: crate::Scope> Engine<S> {
     }
 
     /// What an autopilot suggestion shows: the record, the contract, the window, and since it was applied.
+    /// The whole record behind a pending offer of `after` for `action`, as it is now, when it holds a change: under
+    /// the print the offer was made from (its newest draft's), so showing it never starts the AI tool to read one.
+    pub(crate) async fn pending_tally(&self, s: &Suggestion, action: &str, after: usize) -> Option<RecordTally> {
+        if s.status != SuggestionStatus::Pending {
+            return None;
+        }
+        let newest = self.inner.store.get_draft(s.evidence.first()?).await.ok()?;
+        let print = self.inner.store.get_run(&newest.run_id).await.ok()?.context.print?;
+        let t = core::tally(&self.autopilot_steps(&s.automation_id, action).await.ok()?, &print);
+        (t.not > 0).then_some(RecordTally { as_written: t.as_written, not: t.not, after })
+    }
+
     pub(crate) async fn autopilot_view(&self, s: &Suggestion) -> Option<AutopilotView> {
         let action = action_of(s)?.to_string();
         let spec = AutopilotSpec::from_json(&s.to)?;
@@ -531,6 +567,8 @@ impl<S: crate::Scope> Engine<S> {
             _ => None,
         };
         let reverted = s.reason.clone().filter(|r| r.starts_with(core::REVERTED));
+        let after = self.registry().automations.get(&s.automation_id).map_or(core::DEFAULT_AFTER, |a| a.spec.analyse.autopilot_after());
+        let tally = self.pending_tally(s, &action, after).await;
         Some(AutopilotView {
             action,
             action_name,
@@ -544,6 +582,7 @@ impl<S: crate::Scope> Engine<S> {
             window: spec.window_words(),
             since,
             reverted,
+            tally,
         })
     }
 
@@ -969,7 +1008,7 @@ impl<S: crate::Scope> Engine<S> {
                 subject: Some(text("draft")),
                 title: format!("Autopilot for {name} in {} went back to approval", a.spec.name),
                 detail: format!(
-                    "{}. It is offered again after {} more drafts you approve unchanged.",
+                    "{}. It is offered again after at least {} more drafts you approve unchanged (more while changed ones are in its record).",
                     one_line(&text("why"), 160),
                     a.spec.analyse.autopilot_after()
                 ),

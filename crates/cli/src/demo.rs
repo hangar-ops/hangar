@@ -488,16 +488,20 @@ async fn send_after_offer(engine: &Engine) -> Result<()> {
     Ok(())
 }
 
-/// Ten of the digest's past runs, each with a week note you approved as
-/// written (records: they happened before the demo began), over twelve days;
-/// then the check that offers an autopilot for them (#44).
+/// The digest's past runs, each with a week note you decided (records: they happened before the demo began): twelve
+/// approved as written, one you edited a month ago, then the last ten approved as written over twelve days; then the
+/// check that offers an autopilot for them (#44). With the edit in the record it takes 22 unchanged in all to be as
+/// sure as ten in a row, so the offer shows the whole record.
 async fn earned_autopilot(engine: &Engine) -> Result<()> {
     use hangar_core::analyse::{Signal, SignalKind};
     use hangar_core::enums::{Closure, DraftStatus, Policy, TriggerKind};
     let now = chrono::Utc::now();
     let print = engine.autopilot_print("pr-digest").await?;
-    for i in 0..10_i64 {
-        let at = now - chrono::Duration::days(13 - i);
+    let record: Vec<(i64, bool)> =
+        (0..12).map(|i| (60 - 2 * i, false)).chain([(30, true)]).chain((0..10).map(|i| (13 - i, false))).collect();
+    for (i, (days_ago, edited)) in record.into_iter().enumerate() {
+        let i = i as i64;
+        let at = now - chrono::Duration::days(days_ago);
         let run = hangar_core::model::Run {
             id: hangar_core::model::new_id(),
             automation_id: "pr-digest".into(),
@@ -553,11 +557,11 @@ async fn earned_autopilot(engine: &Engine) -> Result<()> {
             id: hangar_core::model::new_id(),
             element: "automation:pr-digest".into(),
             facet: "guideline.text".into(),
-            kind: SignalKind::DraftAsWritten,
+            kind: if edited { SignalKind::DraftEdited } else { SignalKind::DraftAsWritten },
             run_id: Some(run.id.clone()),
             draft_id: Some(draft.id.clone()),
-            before: None,
-            after: None,
+            before: edited.then(|| "Merged this week: 12 PRs.".to_string()),
+            after: edited.then(|| "Merged this week: 12 PRs, 3 reviews waiting.".to_string()),
             detail: "digest-note".into(),
             at: at + chrono::Duration::hours(2),
             used_by: None,

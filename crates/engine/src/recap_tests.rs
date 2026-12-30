@@ -552,6 +552,7 @@ fn autopilot_view(runs: u32) -> crate::tune::SuggestionView {
         window: "10 minutes".into(),
         since: None,
         reverted: None,
+        tally: None,
     });
     v
 }
@@ -572,6 +573,7 @@ fn send_after_view(runs: u32) -> crate::tune::SuggestionView {
         delay: "30 minutes".into(),
         since: None,
         reverted: None,
+        tally: None,
     });
     v
 }

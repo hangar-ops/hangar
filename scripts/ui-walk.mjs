@@ -307,6 +307,7 @@ await step("inbox-autopilot", async () => {
   await shoot("inbox-autopilot-row");
   await go(`#/inbox/${(await autopilotOffer()).id}`);
   await expect(() => b.eval("document.body.textContent.includes('send on their own?') && document.body.textContent.includes('github.com') && document.body.textContent.includes('Undo window') && document.body.textContent.includes('10 minutes:')"), "the record, the contract and the undo window");
+  await expect(() => b.eval("document.body.textContent.includes('22 of 23 as written') && document.body.textContent.includes('it took 22 unchanged, not 10')"), "the whole record since the model changed, with the edit in it");
   await shoot("inbox-autopilot");
 });
 await step("inbox-autopilot-confirm", async () => {

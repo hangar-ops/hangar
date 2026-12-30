@@ -137,8 +137,8 @@ pub enum Step {
     /// a draft nobody decided, a send that failed, an automatic send.
     Skip,
     /// Ends the record: an edit, a rejection, an undo, a flagged or held case,
-    /// a changed text.
-    Break(String),
+    /// a changed text. `print` is what produced the draft (`None` when unknown).
+    Break { why: String, print: Option<String> },
     /// Approved exactly as drafted, and sent.
     Clean(Box<Row>),
 }
@@ -190,7 +190,7 @@ pub fn streak(steps: impl IntoIterator<Item = Step>, print: &str) -> Streak {
     for s in steps {
         match s {
             Step::Skip => {}
-            Step::Break(why) => {
+            Step::Break { why, .. } => {
                 out.ended_by = Some(why);
                 break;
             }
@@ -207,6 +207,83 @@ pub fn streak(steps: impl IntoIterator<Item = Step>, print: &str) -> Streak {
         }
     }
     out
+}
+
+/// The most more unchanged drafts a withheld offer names.
+const MAX_MORE: usize = 1_000;
+
+/// The share of drafts the owner's record must show going out as written: nine in ten.
+pub const SHARE: f64 = 0.9;
+
+/// Every decision of the record under one print: drafts approved as written, and drafts the owner changed (edited,
+/// rejected or undid, or that came from a flagged case or had their text changed by the outbox).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Tally {
+    pub as_written: usize,
+    pub not: usize,
+}
+
+/// The whole record under `print`, newest first, back to the first approval made under another print (the model, a
+/// skill or a guideline changed). A change made under another print is passed over; a change whose print is unknown
+/// counts against it; an approval whose print is unknown does not count for it.
+pub fn tally(steps: &[Step], print: &str) -> Tally {
+    let mut t = Tally::default();
+    for s in steps {
+        match s {
+            Step::Skip => {}
+            Step::Clean(r) if r.print.as_deref() == Some(print) => t.as_written += 1,
+            Step::Clean(r) if r.print.is_some() => break,
+            Step::Clean(_) => {}
+            // A change made under another print says nothing about this one; changes behind it still count.
+            Step::Break { print: Some(p), .. } if p != print => {}
+            Step::Break { .. } => t.not += 1,
+        }
+    }
+    t
+}
+
+/// How sure a record of `as_written` and `not` makes Hangar that at least [`SHARE`] of drafts go out as written: the
+/// chance under a Beta(1 + as_written, 1 + not) belief (a uniform prior), which is the chance that a Binomial(as_written
+/// + not + 1, SHARE) count is at most `as_written`.
+pub fn belief(as_written: usize, not: usize) -> f64 {
+    let n = as_written + not + 1;
+    let (ls, lq) = (SHARE.ln(), (1.0 - SHARE).ln());
+    let mut ln_choose = 0.0_f64;
+    let mut sum = 0.0_f64;
+    for k in 0..=as_written {
+        if k > 0 {
+            ln_choose += ((n - k + 1) as f64).ln() - (k as f64).ln();
+        }
+        sum += (ln_choose + k as f64 * ls + (n - k) as f64 * lq).exp();
+    }
+    sum.min(1.0)
+}
+
+/// Whether the whole record is as convincing as `after` drafts approved unchanged in a row and nothing else: always,
+/// when nothing in it was changed; otherwise each draft the owner changed asks for more unchanged ones. It only ever
+/// withholds an offer the streak alone would make.
+pub fn convinces(t: Tally, after: usize) -> Result<(), String> {
+    let need = belief(after, 0);
+    if t.not == 0 || belief(t.as_written, t.not) + 1e-12 >= need {
+        return Ok(());
+    }
+    // The belief grows with each unchanged draft: the fewest more is found by halving.
+    let enough = |m: usize| belief(t.as_written + m, t.not) + 1e-12 >= need;
+    let more = if enough(MAX_MORE) {
+        let (mut lo, mut hi) = (1, MAX_MORE);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if enough(mid) { hi = mid } else { lo = mid + 1 }
+        }
+        format!("{lo} more")
+    } else {
+        format!("more than {MAX_MORE} more")
+    };
+    Err(format!(
+        "{} of {} went out as written since the model, skills or guidelines last changed: each one you changed asks for more unchanged ones ({more})",
+        t.as_written,
+        t.as_written + t.not
+    ))
 }
 
 /// What is offered.
@@ -475,7 +552,13 @@ mod tests {
 
     #[test]
     fn a_streak_ends_at_the_first_break_or_other_print_and_skips_what_is_no_decision() {
-        let steps = vec![clean(5, "a"), Step::Skip, clean(4, "b"), Step::Break("you edited a draft".into()), clean(3, "c")];
+        let steps = vec![
+            clean(5, "a"),
+            Step::Skip,
+            clean(4, "b"),
+            Step::Break { why: "you edited a draft".into(), print: Some("p".into()) },
+            clean(3, "c"),
+        ];
         let s = streak(steps, "p");
         assert_eq!(s.rows.len(), 2);
         assert_eq!(s.ended_by.as_deref(), Some("you edited a draft"));
@@ -488,6 +571,48 @@ mod tests {
         assert_eq!(streak(vec![Step::Clean(Box::new(unknown))], "p").rows.len(), 0);
         let many = (0..MAX_RECORD as i64 + 5).map(|i| clean(i, "a"));
         assert_eq!(streak(many, "p").rows.len(), MAX_RECORD);
+    }
+
+    #[test]
+    fn the_belief_is_the_beta_record_and_a_clean_streak_is_never_withheld() {
+        // Beta(1 + a, 1): the chance at least 9 in 10 go out as written is 1 - 0.9^(a + 1).
+        assert!((belief(10, 0) - (1.0 - 0.9_f64.powi(11))).abs() < 1e-12);
+        assert!((belief(0, 0) - 0.1).abs() < 1e-12);
+        assert!(belief(30, 0) > belief(30, 1) && belief(30, 1) > belief(30, 2), "each change lowers it");
+        for after in [5, 10, 100] {
+            assert_eq!(convinces(Tally { as_written: after, not: 0 }, after), Ok(()), "a clean record is as sure as itself");
+        }
+        // One change asks for 22 unchanged to be as sure as 10 in a row; 21 is not enough.
+        assert_eq!(convinces(Tally { as_written: 22, not: 1 }, 10), Ok(()));
+        let short = convinces(Tally { as_written: 21, not: 1 }, 10).expect_err("short");
+        assert!(short.contains("21 of 22") && short.contains("(1 more)"), "{short}");
+        // Ten clean after thirty changed: far from it.
+        assert!(convinces(Tally { as_written: 10, not: 30 }, 10).expect_err("far").contains("10 of 40"));
+        assert!(convinces(Tally { as_written: 1, not: 200 }, 100).expect_err("very far").contains("more than 1000 more"));
+        // A large record stays finite and well within one.
+        assert!(belief(2000, 3) <= 1.0 && belief(2000, 3) > 0.99);
+    }
+
+    #[test]
+    fn the_tally_is_the_whole_record_under_one_print() {
+        let brk = |p: Option<&str>| Step::Break { why: "you edited a draft".into(), print: p.map(String::from) };
+        let mut old = row(1, "x", &[]);
+        old.print = Some("old".into());
+        let mut unknown = row(1, "x", &[]);
+        unknown.print = None;
+        let steps = vec![
+            clean(9, "a"),
+            Step::Skip,
+            brk(Some("p")),
+            Step::Clean(Box::new(unknown)),
+            clean(6, "b"),
+            brk(None),
+            brk(Some("old")),
+            clean(3, "c"),
+        ];
+        assert_eq!(tally(&steps, "p"), Tally { as_written: 3, not: 2 }, "a change under another print is passed over");
+        let steps = vec![clean(9, "a"), Step::Clean(Box::new(old)), brk(Some("p"))];
+        assert_eq!(tally(&steps, "p"), Tally { as_written: 1, not: 0 });
     }
 
     #[test]

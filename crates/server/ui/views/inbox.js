@@ -175,6 +175,10 @@ function supersededNote(d) {
 }
 
 /** A proposed change's evidence: your edits (removed and approved lines) and reasons. */
+/** The whole record behind an offer when a draft in it was changed (`tally`): what it took to be as sure as `after`
+ *  unchanged in a row. */
+const tallyKv = (t) => kv("Since the model last changed", `${t.as_written} of ${t.as_written + t.not} as written`, `you changed ${t.not}: it took ${t.as_written} unchanged, not ${t.after}, to be as sure`);
+
 function evidenceRows(p) {
   const lines = (t, cls, sign) => (t || "").split("\n").filter((l) => l.trim()).map((l) => html`<div class="${cls}">${sign} ${l}</div>`);
   return p.evidence_signals.map((s) => s.kind === "item_dropped" ? [
@@ -571,13 +575,13 @@ export async function renderInbox(host, params) {
       ${x.status === "stale" ? alert("No longer suggested.", `${x.reason ? `${x.reason[0].toUpperCase()}${x.reason.slice(1)}. ` : ""}Nothing was changed.`, "warn") : ""}
       ${x.status === "dismissed" ? alert("Kept as is.", `${x.name}'s ${a.action_name} drafts keep waiting for you.`) : ""}
       ${card({ icon: "inbox", title: "The record", tag: 1, aside: `${a.count} drafts, no edit`,
-        body: html`<div class="pad stack">${grid(2, [kv("Approved with no edit", `${a.count} of ${a.count}`, "none flagged, none held"), kv("Over", `${a.days} days`, `first ${day(a.first)} · last ${day(a.last)}`)])}${x.status === "applied" && a.since ? kv("Since " + day(x.decided_at), `${a.since[0]} sent on their own`, `${a.since[1]} waiting for you`) : ""}${a.record.length ? tbl(["Last drafts", "Approved"], a.record.map((d) => [lnk(d.subject, `#/inbox/${d.draft_id}`), day(d.at)])) : ""}</div>`,
+        body: html`<div class="pad stack">${grid(a.tally ? 3 : 2, [kv("Approved with no edit", `${a.count} of ${a.count}`, "none flagged, none held"), kv("Over", `${a.days} days`, `first ${day(a.first)} · last ${day(a.last)}`), ...(a.tally ? [tallyKv(a.tally)] : [])])}${x.status === "applied" && a.since ? kv("Since " + day(x.decided_at), `${a.since[0]} sent on their own`, `${a.since[1]} waiting for you`) : ""}${a.record.length ? tbl(["Last drafts", "Approved"], a.record.map((d) => [lnk(d.subject, `#/inbox/${d.draft_id}`), day(d.at)])) : ""}</div>`,
         note: `Counted: your own decisions on ${a.action_name} drafts from ${x.name}. A draft from a flagged case or a held run never counts; an eval, a shadow run or a re-run never does either.` })}
       ${card({ icon: "shield", title: x.status === "applied" ? "Contract" : "Proposed contract", tag: 2, aside: html`<span class="mono">${x.file}</span>`,
         body: html`<div class="pad"><span class="chipset">${a.rules.map((r) => html`<span class="chip">${r}</span>`)}</span></div>`,
         note: `Built from what those ${a.count} drafts used, and nothing wider: their recipients, targets, the hosts they linked to, and the longest one. A draft outside it waits for you.` })}
       ${card({ icon: "clock", title: "Undo window", tag: 3, body: html`<div class="pad"><b>${a.window}:</b> each auto-sent draft waits ${a.window} and you can Undo it.</div>` })}
-      ${card({ icon: "shield", title: "Guard rails", tag: 4, body: html`<div class="pad"><ul class="ap-rails"><li>The first draft you reject or undo switches it back to approval.</li><li>A draft outside the contract waits for you as today.</li><li>A change to the model, a skill or a guideline starts the count again.</li></ul></div>` })}`);
+      ${card({ icon: "shield", title: "Guard rails", tag: 4, body: html`<div class="pad"><ul class="ap-rails"><li>The first draft you reject or undo switches it back to approval.</li><li>A draft outside the contract waits for you as today.</li><li>A change to the model, a skill or a guideline starts the count again.</li><li>A draft you edited, rejected or undid since then asks for more unchanged ones before it is offered.</li></ul></div>` })}`);
     if (x.status === "applied") detail.querySelector("[data-undo]").onclick = async () => { if (await undoSetting(x)) { await refresh(); await showDetail(); } };
     if (!pending) return;
     bindSetting(x);
@@ -601,7 +605,7 @@ export async function renderInbox(host, params) {
       ${x.status === "stale" ? alert("No longer suggested.", `${x.reason ? `${x.reason[0].toUpperCase()}${x.reason.slice(1)}. ` : ""}Nothing was changed.`, "warn") : ""}
       ${x.status === "dismissed" ? alert("Kept as is.", `${x.name}'s ${a.action_name} drafts keep waiting for you.`) : ""}
       ${card({ icon: "inbox", title: "The record", tag: 1, aside: `${a.count} drafts, no edit`,
-        body: html`<div class="pad stack">${grid(2, [kv("Approved with no edit", `${a.count} of ${a.count}`, "none flagged, none held"), kv("Over", `${a.days} days`, `first ${day(a.first)} · last ${day(a.last)}`)])}${a.record.length ? tbl(["Last drafts", "Approved"], a.record.map((d) => [lnk(d.subject, `#/inbox/${d.draft_id}`), day(d.at)])) : ""}</div>`,
+        body: html`<div class="pad stack">${grid(a.tally ? 3 : 2, [kv("Approved with no edit", `${a.count} of ${a.count}`, "none flagged, none held"), kv("Over", `${a.days} days`, `first ${day(a.first)} · last ${day(a.last)}`), ...(a.tally ? [tallyKv(a.tally)] : [])])}${a.record.length ? tbl(["Last drafts", "Approved"], a.record.map((d) => [lnk(d.subject, `#/inbox/${d.draft_id}`), day(d.at)])) : ""}</div>`,
         note: `The same record earned autopilot uses: your own decisions on ${a.action_name} drafts from ${x.name}. A draft that goes after its countdown counts toward it as an unchanged approval; a stopped one does not.` })}
       ${card({ icon: "shield", title: x.status === "applied" ? "Applies to" : "Proposed to apply to", tag: 2, aside: html`<span class="mono">${x.file}</span>`,
         body: html`<div class="pad"><span class="chipset">${a.rules.map((r) => html`<span class="chip">${r}</span>`)}</span></div>`,

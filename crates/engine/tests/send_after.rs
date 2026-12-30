@@ -1545,3 +1545,41 @@ async fn a_draft_whose_run_cannot_be_read_is_drawn_flagged() {
     h.e.store().set_case_flag("case-9", Some("tripped".into())).await.expect("flag");
     assert!(h.e.draft_flagged(&draft(&h, &d).await).await);
 }
+
+#[tokio::test]
+async fn an_edit_in_the_record_asks_for_more_unchanged_approvals_before_the_offer() {
+    let h = harness_with(PLAIN, RecordingNotifier::showing());
+    approvals_of(&h, "reply", 3, 20).await;
+    // One draft the owner edited before approving, under the same print.
+    let at = h.clock.now() - chrono::Duration::days(16);
+    let d = make_at(&h, "digest", "reply", "Digest ready", DraftStatus::Sent, at, Some(at + chrono::Duration::hours(1))).await;
+    let mut run = h.e.store().get_run(&d.run_id).await.expect("run");
+    run.context.print = Some(h.e.autopilot_print("digest").await.expect("print"));
+    h.e.store().save_run(run).await.expect("run");
+    h.e.store()
+        .add_signal(hangar_core::analyse::Signal {
+            id: new_id(),
+            element: "automation:digest".into(),
+            facet: "guideline.text".into(),
+            kind: SignalKind::DraftEdited,
+            run_id: Some(d.run_id.clone()),
+            draft_id: Some(d.id.clone()),
+            before: Some("Digest".into()),
+            after: Some("Digest ready".into()),
+            detail: "reply".into(),
+            at: at + chrono::Duration::hours(1),
+            used_by: None,
+        })
+        .await
+        .expect("signal");
+    // Five in a row since the edit: the streak alone would offer it, the whole record (8 of 9) is not yet as sure.
+    approvals_of(&h, "reply", 5, 1).await;
+    assert_eq!(h.e.check_send_afters().await, 0);
+    // One change asks for 14 unchanged in all to be as sure as five in a row.
+    approvals_of(&h, "reply", 6, 0).await;
+    assert_eq!(h.e.check_send_afters().await, 1);
+    let offers = h.e.suggestions(Some("digest"), &[SuggestionStatus::Pending]).await.expect("suggestions");
+    let view = offers.iter().find(|s| s.suggestion.facet == "send_after.reply").and_then(|s| s.send_after.clone()).expect("offered");
+    let tally = view.tally.expect("the whole record is shown");
+    assert_eq!((tally.as_written, tally.not, tally.after), (14, 1, 5));
+}
