@@ -327,7 +327,7 @@ function apNeedDetail() {
 
 /** `status`: pending, applied, undone. `tally`: the whole record since the model last changed, when a draft in it
  *  was changed (each one asks for more unchanged ones, so the offer is as sure as 10 in a row). */
-const apTally = () => kv("Since the model last changed", "22 of 23 as written", "you edited 1: it took 22 unchanged, not 10, to be as sure");
+const apTally = () => kv("Since the model last changed", "22 of 23 as written", "you changed 1: it took 22 unchanged, not 10, to be as sure");
 function apDetail({ status = "pending", name = AP.action, tally = false } = {}) {
   const pending = status === "pending";
   const applied = status === "applied";
