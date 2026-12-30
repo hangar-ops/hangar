@@ -141,9 +141,9 @@ export function checkCard(auto, c) {
   const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
   const rec = c.record || { decided: 0, rules: [] };
   const record = on && rec.decided
-    ? html`${rec.costly ? html`<div class="pad">${alert(`You sent ${rec.decided - rec.agreed} of the ${rec.decided} drafts it flagged as written.`, html`In the last 90 days you agreed with it ${rec.agreed === 1 ? "once" : `${rec.agreed} times`}. It may cost more than it saves here: reword the rule it misreads below, or turn it off.`, "warn")}</div>` : ""}
+    ? html`${rec.costly ? html`<div class="pad">${alert(`You sent ${rec.decided - rec.agreed} of the ${rec.decided} drafts it flagged as written.`, html`Of the drafts it flagged in the last 90 days, you agreed with ${rec.agreed === 1 ? "one" : rec.agreed}. It may cost more than it saves here: ${rec.misread ? "reword the rule it misreads below, or turn it off" : "turn it off, or keep it for the drafts it does catch"}.`, "warn")}</div>` : ""}
       ${tbl(["Your rule it flagged drafts by", ["You agreed", "num"]], rec.rules.map((r) => [
-        html`“${r.rule.words}”${r.rule.kind === "decision" ? html` <span class="muted">(an earlier decision)</span>` : ""}${r.flagged >= 3 && r.agreed === 0 ? html`<div class="warn">you sent every one it flagged as written: reword it, or remove it</div>` : ""}`,
+        html`“${r.rule.words}”${r.rule.kind === "decision" ? html` <span class="muted">(an earlier decision)</span>` : ""}${r.misread ? html`<div class="warn">you sent every one it flagged as written: reword it, or remove it</div>` : ""}`,
         `${r.agreed} of ${r.flagged}`,
       ]))}`
     : "";
@@ -157,7 +157,7 @@ export function checkCard(auto, c) {
   return card({ icon: "shield", title: "Draft check", aside: on ? "on" : "off",
     right: btn(on ? "Turn off…" : "Turn on…", { cls: "sm", kind: on ? "quiet" : "", data: { dc: on ? "off" : "on", auto } }),
     body,
-    note: on ? html`${rec.decided ? "Your decisions on its flags, last 90 days: you agree when you reject or change a draft it flagged, and not when you send it as written. " : ""}A draft it flags waits for you, whatever its policy, with the rule and the reason. It can miss: the rows above and your permissions stay the limits. Set by <span class="mono">draft_check: true</span> in <span class="mono">automation.yaml</span>.` : "" });
+    note: on ? html`${rec.decided ? "Your decisions on the drafts it flagged in the last 90 days: you agree when you reject or change one, and not when you send it as written. A draft it flagged by several rules counts for each; a rule you reword starts again. " : ""}A draft it flags waits for you, whatever its policy, with the rule and the reason. It can miss: the rows above and your permissions stay the limits. Set by <span class="mono">draft_check: true</span> in <span class="mono">automation.yaml</span>.` : "" });
 }
 
 /** Fill `slot` with the draft check's card and wire Turn on… / Turn off…; `redraw` runs after a change. */

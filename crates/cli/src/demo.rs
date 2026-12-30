@@ -1036,11 +1036,14 @@ async fn flagged_by_check(engine: &Engine) -> Result<()> {
     engine.store().save_run(run.clone()).await?;
     engine.store().save_draft(draft.clone()).await?;
     // An earlier review it flagged by the same rule, which you rejected six weeks ago: one flag you agreed with. It
-    // was made under an earlier model, so it is no part of the record the review's send-after offer is judged on.
+    // was made under an earlier model, so the send-after offer's belief leaves it out (its streak is the five newer
+    // replies); it is also one of your earlier decisions, given to later reviews like it.
     let at = chrono::Utc::now() - chrono::Duration::days(40);
     let mut before = run.clone();
     before.id = hangar_core::model::new_id();
-    before.title = "[PR #409] Cache the queue length".into();
+    before.title = "[PR #398] Cache the queue length".into();
+    before.event = None;
+    before.cost_usd = None;
     before.context.print = Some("an-earlier-model".into());
     before.created_at = at;
     before.started_at = Some(at);
@@ -1049,7 +1052,7 @@ async fn flagged_by_check(engine: &Engine) -> Result<()> {
     let earlier = hangar_core::model::Draft {
         id: hangar_core::model::new_id(),
         run_id: before.id.clone(),
-        subject: Some("Re: [PR #409] Cache the queue length".into()),
+        subject: Some("Re: [PR #398] Cache the queue length".into()),
         body: "+1 (review only). Caching the length should help the scheduler.".into(),
         status: hangar_core::enums::DraftStatus::Rejected,
         outcome: Some("Rejected: No numbers: run the scheduler benchmarks first.".into()),

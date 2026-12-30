@@ -116,13 +116,8 @@ pub struct RuleRecord {
     pub rule: Rule,
     pub flagged: usize,
     pub agreed: usize,
-}
-
-impl RuleRecord {
-    /// The owner sent every draft it flagged by this rule as written, often enough to say so.
-    pub fn misread(&self) -> bool {
-        self.flagged >= MIN_RULE && self.agreed == 0
-    }
+    /// The owner sent every draft it flagged by this rule as written, at least [`MIN_RULE`] of them.
+    pub misread: bool,
 }
 
 /// The owner's decisions on the drafts the check flagged: they agree when they reject or change one, and not when
@@ -139,8 +134,10 @@ pub struct FlagRecord {
     pub misread: usize,
 }
 
-/// The record of `decisions`: each a flagged draft's check and whether the owner agreed with it.
-pub fn record(decisions: &[(&DraftCheck, bool)]) -> FlagRecord {
+/// The record of `decisions`: each a flagged draft's check and whether the owner agreed with it. A rule is counted
+/// by its kind and words (an earlier decision given to many runs is one rule), and only while `keep` says it is
+/// still one of the owner's (a row reworded or removed starts again); every flag counts in the totals.
+pub fn record(decisions: &[(&DraftCheck, bool)], keep: impl Fn(&Rule) -> bool) -> FlagRecord {
     let mut rules: Vec<RuleRecord> = Vec::new();
     let mut out = FlagRecord::default();
     for (check, agreed) in decisions {
@@ -149,19 +146,22 @@ pub fn record(decisions: &[(&DraftCheck, bool)]) -> FlagRecord {
         }
         out.decided += 1;
         out.agreed += usize::from(*agreed);
-        for f in &check.found {
-            match rules.iter_mut().find(|r| r.rule == f.rule) {
+        for f in check.found.iter().filter(|f| keep(&f.rule)) {
+            match rules.iter_mut().find(|r| r.rule.kind == f.rule.kind && r.rule.words == f.rule.words) {
                 Some(r) => {
                     r.flagged += 1;
                     r.agreed += usize::from(*agreed);
                 }
-                None => rules.push(RuleRecord { rule: f.rule.clone(), flagged: 1, agreed: usize::from(*agreed) }),
+                None => rules.push(RuleRecord { rule: f.rule.clone(), flagged: 1, agreed: usize::from(*agreed), misread: false }),
             }
         }
     }
+    for r in &mut rules {
+        r.misread = r.flagged >= MIN_RULE && r.agreed == 0;
+    }
     rules.sort_by(|a, b| b.flagged.cmp(&a.flagged).then(a.agreed.cmp(&b.agreed)));
     out.costly = out.decided >= MIN_DECIDED && out.agreed * 5 <= out.decided;
-    out.misread = rules.iter().filter(|r| r.misread()).count();
+    out.misread = rules.iter().filter(|r| r.misread).count();
     out.rules = rules;
     out
 }
@@ -310,17 +310,25 @@ mod tests {
             by: "x".into(),
         };
         let (fa, fab, failed) = (flag(&[&a]), flag(&[&a, &b]), DraftCheck::failed(2, "x", "t"));
-        let r = record(&[(&fa, false), (&fa, false), (&fab, false), (&fab, true), (&failed, true)]);
+        let all = |_: &Rule| true;
+        let r = record(&[(&fa, false), (&fa, false), (&fab, false), (&fab, true), (&failed, true)], all);
         assert_eq!((r.decided, r.agreed, r.costly, r.misread), (4, 1, false, 0), "a failed check is no flag; four is too few to judge");
         assert_eq!((r.rules[0].rule.words.as_str(), r.rules[0].flagged, r.rules[0].agreed), ("A", 4, 1));
-        assert_eq!((r.rules[1].flagged, r.rules[1].agreed, r.rules[1].misread()), (2, 1, false));
-        let r = record(&[(&fa, false), (&fa, false), (&fa, false), (&fa, false), (&fab, true)]);
+        assert_eq!((r.rules[1].flagged, r.rules[1].agreed, r.rules[1].misread), (2, 1, false));
+        let r = record(&[(&fa, false), (&fa, false), (&fa, false), (&fa, false), (&fab, true)], all);
         assert!(r.costly && r.misread == 0, "one in five agreed: it may cost more than it saves");
-        let r = record(&[(&fa, false), (&fa, false), (&fa, false), (&fab, true), (&fab, true)]);
+        let r = record(&[(&fa, false), (&fa, false), (&fa, false), (&fab, true), (&fab, true)], all);
         assert!(!r.costly && r.misread == 0, "two in five is worth it");
-        let r = record(&[(&fa, false), (&fa, false), (&fa, false)]);
-        assert!(r.rules[0].misread() && r.misread == 1 && !r.costly);
-        assert_eq!(record(&[]), FlagRecord::default());
+        let r = record(&[(&fa, false), (&fa, false), (&fa, false)], all);
+        assert!(r.rules[0].misread && r.misread == 1 && !r.costly);
+        assert_eq!(record(&[], all), FlagRecord::default());
+        // A rule no longer the owner's is left out of the rows, not of the totals.
+        let r = record(&[(&fab, true)], |r: &Rule| r.words != "A");
+        assert_eq!((r.decided, r.rules.len(), r.rules[0].rule.words.as_str()), (1, 1, "B"));
+        // An earlier decision is one rule by its words, whatever run it was given to.
+        let b2 = Rule { link: Some("#/inbox/other".into()), ..b.clone() };
+        let r = record(&[(&flag(&[&b]), false), (&flag(&[&b2]), false)], all);
+        assert_eq!((r.rules.len(), r.rules[0].flagged), (1, 2));
     }
 
     #[test]

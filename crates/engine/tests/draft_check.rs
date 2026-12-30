@@ -409,3 +409,67 @@ async fn an_eval_run_is_never_checked() {
     assert!(!h.exec.requests().iter().any(|r| r.run_id.starts_with("draft-check-")));
     assert!(!sent(&h).exists());
 }
+
+#[tokio::test]
+async fn the_record_takes_the_owners_latest_decision_and_drops_a_reworded_row() {
+    use hangar_core::analyse::{Signal, SignalKind};
+    let h = harness(&format!("draft_check: true\n{TABLE}"));
+    let flag = json!({ "drafts": [{ "draft": 1, "goes_against": [{ "rule": 1, "why": "w" }] }, { "draft": 2, "goes_against": [] }] });
+    let (run, drafts) = vote(&h, "[VOTE] Release Lumen 3.2.0rc1", log_and_reply(&h), answer(flag)).await;
+    let log = by_action(&drafts, "log");
+    let at = chrono::Utc::now();
+    let signal = |kind, secs: i64| Signal {
+        id: hangar_core::model::new_id(),
+        element: "automation:vote".into(),
+        facet: "guideline.text".into(),
+        kind,
+        run_id: Some(run.id.clone()),
+        draft_id: Some(log.id.clone()),
+        before: None,
+        after: None,
+        detail: String::new(),
+        at: at - chrono::Duration::seconds(secs),
+        used_by: None,
+    };
+    // Approved with an edit, its delivery failed, then sent as written: the last decision is as written.
+    h.e.store().add_signal(signal(SignalKind::DraftEdited, 60)).await.expect("signal");
+    h.e.store().add_signal(signal(SignalKind::DraftAsWritten, 10)).await.expect("signal");
+    let rec = h.e.draft_check_view("vote").await.expect("view").record;
+    assert_eq!((rec.decided, rec.agreed, rec.rules.len()), (1, 0, 1), "{rec:?}");
+    // The row reworded: its flags still count in the totals, but it is no rule of the owner's any more.
+    let file = h.home.path().join("automations/vote/automation.yaml");
+    let text = std::fs::read_to_string(&file).expect("read").replace("Never vote +1 before", "Do not vote +1 until");
+    std::fs::write(&file, text).expect("write");
+    h.e.reload();
+    let rec = h.e.draft_check_view("vote").await.expect("view").record;
+    assert_eq!((rec.decided, rec.rules.len()), (1, 0), "{rec:?}");
+}
+
+#[tokio::test]
+async fn a_draft_too_long_to_read_whole_is_not_checked_and_waits_and_recipients_are_given() {
+    let h = harness(&format!("draft_check: true\n{TABLE}"));
+    let long = format!("+1. {}\nI have not compared the checksums.", "Fine words. ".repeat(800));
+    let result = json!({ "summary": "Done.", "outcome": "ok", "drafts": [
+        { "action": "log", "target": sent(&h).display().to_string(), "body": long },
+        { "action": "reply", "subject": "Re: [VOTE]", "body": "Thanks." }
+    ] });
+    let before = h.exec.requests().len();
+    let (_, drafts) =
+        vote(&h, "[VOTE] Release Lumen 3.2.0rc1", result, answer(json!({ "drafts": [{ "draft": 1, "goes_against": [] }] }))).await;
+    let q = &h.exec.requests()[before + 1];
+    assert!(q.prompt.contains("one entry for each of the 1 drafts") && !q.prompt.contains("Fine words."), "only the short draft is asked");
+    let log = by_action(&drafts, "log");
+    let c = log.check.as_ref().expect("kept");
+    assert_eq!(c.verdict, Verdict::Failed);
+    assert!(c.error.as_deref().is_some_and(|e| e.contains("characters long and the check reads at most 8000")), "{c:?}");
+    assert_eq!(log.status, DraftStatus::Pending, "a draft too long to read whole does not go unchecked");
+    assert!(!sent(&h).exists());
+    assert_eq!(by_action(&drafts, "reply").check.as_ref().map(|c| c.verdict), Some(Verdict::Clear));
+
+    // Every draft too long: no call at all.
+    let only = json!({ "summary": "Done.", "outcome": "ok", "drafts": [{ "action": "log", "target": sent(&h).display().to_string(), "body": "x".repeat(9000) }] });
+    let before = h.exec.requests().len();
+    let (_, drafts) = vote(&h, "[VOTE] Release Lumen 3.2.0rc2", only, None).await;
+    assert_eq!(h.exec.requests().len(), before + 1);
+    assert_eq!(drafts[0].check.as_ref().map(|c| c.verdict), Some(Verdict::Failed));
+}

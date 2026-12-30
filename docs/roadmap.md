@@ -180,8 +180,8 @@ for more unchanged drafts. It only withholds.
 One AI call per run with drafts, when there are rows or earlier decisions to check
 against, reads them beside the whole table and the precedents before any reaches
 the Inbox. It holds one that may go against them, or any it could not check, and
-such a draft is decided only in the Inbox, where what it found is shown. Measured on 18 drafts × 10: every
-rule-breaking draft caught on every model; false alarms 0/90 Antigravity, 2/90 Claude sonnet, 16/90 Claude haiku
+such a draft is decided only in the Inbox, where what it found is shown. Measured on 18 drafts × 10 (9 that break a rule, 9 that do not):
+every rule-breaking draft caught on every model; false alarms 0/90 Antigravity, 2/90 Claude sonnet, 16/90 Claude haiku
 (after scoping a rule to its situation: sonnet was 16/90 before). The card keeps the owner's decisions on its
 flags and says which rule it misreads.
 

@@ -934,7 +934,16 @@ mod tests {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).expect("read-only");
         assert!(is_serving(t.path()), "a lock is seen through a read-only handle");
         drop(held);
-        assert!(!is_serving(t.path()), "and gone once let go");
+        // A process another test spawns at this moment shares the lock until it starts its program (fork, then exec
+        // closes it): the lock is let go once that child has, a moment later.
+        let gone = (0..500).any(|_| {
+            let free = !is_serving(t.path());
+            if !free {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            free
+        });
+        assert!(gone, "and gone once let go");
     }
 
     #[test]
