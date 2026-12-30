@@ -2415,6 +2415,7 @@ async fn an_earned_autopilot_is_offered_accepted_and_switched_back_through_the_a
             delivery: None,
             shadow: false,
             page: None,
+            check: None,
         };
         a.engine.store().save_draft(d).await.expect("draft");
         let s = Signal {
@@ -2630,6 +2631,7 @@ async fn pending_log(a: &App, body: &str) -> hangar_core::model::Draft {
         delivery: None,
         shadow: false,
         page: None,
+        check: None,
     };
     let hash = a.engine.registry().actions.get("log").map(|x| x.fingerprint());
     a.engine.store().save_draft_for(d.clone(), hash).await.expect("draft");
@@ -3768,6 +3770,7 @@ async fn page_draft(a: &App, id: &str, status: hangar_core::enums::DraftStatus, 
         delivery: None,
         shadow: false,
         page: Some(page),
+        check: None,
     };
     a.engine.store().save_draft(d).await.expect("draft");
 }
@@ -3986,4 +3989,23 @@ async fn a_decision_table_row_is_added_from_a_decision_and_removed_with_the_exac
         )
         .await;
     assert!(s == StatusCode::UNPROCESSABLE_ENTITY || s == StatusCode::BAD_REQUEST, "{s} {bad}");
+    // The draft check: off, then on with the exact line and the hash, and what it did this month.
+    let view = a.get("/api/automations/vote/draft-check").await;
+    assert_eq!((view["on"].as_bool(), view["runs"].as_u64(), view["spend"]["calls"].as_u64()), (Some(false), Some(0), Some(0)), "{view}");
+    let (s, dry) = a.send("POST", "/api/automations/vote/draft-check", Some(json!({ "on": true, "dry_run": true }))).await;
+    assert_eq!((s, dry["diff"].as_str()), (StatusCode::OK, Some("+ draft_check: true")), "{dry}");
+    let (s, done) = a.send("POST", "/api/automations/vote/draft-check", Some(json!({ "on": true, "hash": dry["hash"] }))).await;
+    assert!(s == StatusCode::OK && done["audit"].is_string(), "{done}");
+    assert_eq!(a.get("/api/automations/vote/draft-check").await["on"], json!(true));
+    assert_eq!(a.get("/api/automations/vote").await["spec"]["draft_check"], json!(true));
+    let (s, _) = a.send("POST", "/api/automations/vote/draft-check", Some(json!({ "on": true, "dry_run": true }))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "on already");
+    let (s, _) = a.send("POST", "/api/automations/vote/draft-check", Some(json!({ "on": false, "hash": dry["hash"] }))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "a hash from before the change");
+    let (_, off) = a.send("POST", "/api/automations/vote/draft-check", Some(json!({ "on": false, "dry_run": true }))).await;
+    let (s, _) = a.send("POST", "/api/automations/vote/draft-check", Some(json!({ "on": false, "hash": off["hash"] }))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(a.get("/api/automations/vote/draft-check").await["on"], json!(false));
+    let (s, _) = a.send("GET", "/api/automations/nope/draft-check", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }

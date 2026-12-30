@@ -13,7 +13,7 @@ async fn hangar_test_seeds_the_whole_story_offline() {
     let dir = t.path().join("demo");
     let out = Command::new(env!("CARGO_BIN_EXE_hangar")).args(["test", "--no-serve", "--dir"]).arg(&dir).output().expect("runs");
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("Seeded 95 runs"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Seeded 96 runs"), "{}", String::from_utf8_lossy(&out.stdout));
 
     let engine = Engine::builder(&dir).build().expect("opens the demo home");
     let store = engine.store();
@@ -131,8 +131,8 @@ async fn hangar_test_seeds_the_whole_story_offline() {
     assert!(refused.is_empty(), "drafts refused by their automation's permissions: {refused:?}");
     assert_eq!(
         drafts.iter().filter(|d| d.status == DraftStatus::Pending).count(),
-        12,
-        "with the injected thread's reply, the four replies waiting as a batch, the status lines (one counting down, one not shown yet) and the reply the decision table held"
+        13,
+        "with the injected thread's reply, the four replies waiting as a batch, the status lines (one counting down, one not shown yet), the reply the decision table held and the review the draft check flagged"
     );
     // The decision table: the review on the storage backends was held to the row whose words are in its case, and the
     // roadmap reply that could have gone on its own waits.
@@ -150,6 +150,13 @@ async fn hangar_test_seeds_the_whole_story_offline() {
     assert_eq!((tally.as_written, tally.not, tally.after), (22, 1, 10));
     let held = drafts.iter().find(|d| d.subject.as_deref() == Some("Re: [DISCUSS] The 2027 roadmap")).expect("the held reply");
     assert!(held.status == DraftStatus::Pending && held.outcome.as_deref().is_some_and(|o| o.starts_with("Held by your decision table")));
+    // The draft check: a review its table row's words missed, flagged with the row's own words.
+    let flagged = drafts
+        .iter()
+        .find(|d| d.subject.as_deref() == Some("Re: [PR #418] Batch the queue reads in the dispatcher"))
+        .expect("the flagged review");
+    let found = &flagged.check.as_ref().expect("checked").found;
+    assert_eq!(found[0].rule.words, "Run the scheduler benchmarks and quote the numbers in the review.");
     let refused = drafts
         .iter()
         .find(|d| d.subject.as_deref() == Some("Re: [DISCUSS] Move the scheduler docs to the new site"))

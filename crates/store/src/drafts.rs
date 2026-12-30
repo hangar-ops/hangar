@@ -50,7 +50,7 @@ pub struct SentReach {
     pub delivery: Option<hangar_core::model::DeliveryTarget>,
 }
 
-const COLUMNS: &str = "id, run_id, automation_id, action, target, subject, body, rationale, policy, status, outcome, created_at, decided_at, send_at, nothing_sent, changed, delivery, shadow, page";
+const COLUMNS: &str = "id, run_id, automation_id, action, target, subject, body, rationale, policy, status, outcome, created_at, decided_at, send_at, nothing_sent, changed, delivery, shadow, page, draft_check";
 
 fn from_row(r: &Row<'_>) -> rusqlite::Result<Draft> {
     Ok(Draft {
@@ -73,15 +73,33 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<Draft> {
         delivery: r.get::<_, Option<String>>("delivery")?.and_then(|s| serde_json::from_str(&s).ok()),
         shadow: r.get("shadow")?,
         page: r.get::<_, Option<String>>("page")?.and_then(|s| serde_json::from_str(&s).ok()),
+        // A check that cannot be read back is no clear check: the draft waits for the owner.
+        check: r.get::<_, Option<String>>("draft_check")?.map(|s| {
+            serde_json::from_str(&s)
+                .unwrap_or_else(|_| hangar_core::draft_check::DraftCheck::failed(0, "Hangar", "its record could not be read"))
+        }),
     })
 }
 
 impl Store {
+    /// One automation's drafts created since `since` that the draft check looked at, newest first.
+    pub async fn checked_drafts(&self, automation_id: &str, since: chrono::DateTime<chrono::Utc>) -> Result<Vec<Draft>> {
+        let a = automation_id.to_string();
+        self.call(move |c| {
+            let mut st = c.prepare(&format!(
+                "SELECT {COLUMNS} FROM drafts WHERE automation_id = ?1 AND created_at >= ?2 AND draft_check IS NOT NULL ORDER BY created_at DESC, id DESC"
+            ))?;
+            let rows = st.query_map(params![a, since], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
     pub async fn save_draft(&self, d: Draft) -> Result<()> {
         self.call(move |c| {
             c.execute(
                 &format!(
-                    "INSERT INTO drafts ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                    "INSERT INTO drafts ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
                      ON CONFLICT(id) DO UPDATE SET target = excluded.target, subject = excluded.subject,
                        body = excluded.body, status = excluded.status, outcome = excluded.outcome,
                        decided_at = excluded.decided_at, send_at = excluded.send_at, nothing_sent = excluded.nothing_sent, changed = excluded.changed"
@@ -105,7 +123,8 @@ impl Store {
                     (!d.changed.is_empty()).then(|| serde_json::to_string(&d.changed).unwrap_or_default()),
                     d.delivery.as_ref().map(|x| serde_json::to_string(x).unwrap_or_default()),
                     d.shadow,
-                    d.page.as_ref().map(|x| serde_json::to_string(x).unwrap_or_default())
+                    d.page.as_ref().map(|x| serde_json::to_string(x).unwrap_or_default()),
+                    d.check.as_ref().map(|x| serde_json::to_string(x).unwrap_or_default())
                 ],
             )?;
             Ok(())
@@ -331,5 +350,54 @@ impl Store {
             Ok(stmt.query_map(params_from_iter(args), from_row)?.collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hangar_core::draft_check::{DraftCheck, Verdict};
+    use hangar_core::enums::{DraftStatus, Policy};
+    use hangar_core::model::Draft;
+
+    use crate::Store;
+
+    #[tokio::test]
+    async fn a_draft_check_is_kept_and_one_that_cannot_be_read_back_holds() {
+        let s = Store::in_memory().expect("store");
+        let d = Draft {
+            id: "d1".into(),
+            run_id: "r1".into(),
+            automation_id: "vote".into(),
+            action: "reply".into(),
+            target: None,
+            subject: None,
+            body: "b".into(),
+            rationale: None,
+            policy: Policy::Auto,
+            status: DraftStatus::Pending,
+            outcome: None,
+            created_at: chrono::Utc::now(),
+            decided_at: None,
+            send_at: None,
+            nothing_sent: false,
+            changed: vec![],
+            delivery: None,
+            shadow: false,
+            page: None,
+            check: Some(DraftCheck { verdict: Verdict::Clear, rules: 2, found: vec![], error: None, by: "Codex".into() }),
+        };
+        // The draft alone: its run is not what this is about.
+        s.call(|c| Ok(c.execute_batch("PRAGMA foreign_keys = OFF")?)).await.expect("pragma");
+        s.save_draft(d.clone()).await.expect("saved");
+        assert_eq!(s.get_draft("d1").await.expect("read").check, d.check);
+        let since = chrono::Utc::now() - chrono::Duration::days(1);
+        assert_eq!(s.checked_drafts("vote", since).await.expect("listed").len(), 1);
+        assert!(s.checked_drafts("other", since).await.expect("listed").is_empty());
+        s.call(|c| Ok(c.execute("UPDATE drafts SET draft_check = '{\"verdict\": \"new-kind\"}' WHERE id = 'd1'", [])?))
+            .await
+            .expect("damaged");
+        let back = s.get_draft("d1").await.expect("read").check.expect("still a check");
+        assert_eq!(back.verdict, Verdict::Failed, "a record Hangar cannot read is no clear check");
+        assert!(back.holds());
     }
 }

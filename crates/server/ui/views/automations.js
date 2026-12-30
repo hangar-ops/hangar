@@ -2,7 +2,7 @@
 // guidelines, connectors, actions), what it may do, its health and its runs.
 
 import { showSendAfter } from "../send-after-card.js";
-import { tableCard, bindTable } from "../decision-table.js";
+import { tableCard, bindTable, showCheck } from "../decision-table.js";
 import { startTalk, keptTalks, pickUp, discardTalk, capNote } from "../talk.js";
 import { api, post } from "../api.js";
 import { record } from "../friction.js";
@@ -758,7 +758,7 @@ export async function renderAutomations(host, params) {
           ${a.trigger.kind === "event" ? html`<div id="events-slot"></div>` : ""}
           ${a.runbook ? html`<details class="card fold"><summary class="h">${raw('<svg class="i" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>')}<b>Runbook</b><span class="muted">${s.runbook}</span></summary><div class="md">${md(a.runbook)}</div></details>` : ""}
           ${s.on_finding.length ? card({ icon: "alert", title: "When it finds something", body: tbl(["When", "Then"], s.on_finding.map((f) => [f.when, f.then])) }) : ""}
-          ${a.broken ? "" : html`<div id="table-slot">${tableCard(a.id, s.decision_table || [])}</div>`}
+          ${a.broken ? "" : html`<div id="table-slot">${tableCard(a.id, s.decision_table || [])}</div><div id="check-slot"></div>`}
           ${a.agent || a.trigger.kind === "schedule" ? html`<div id="learning-slot"></div>` : ""}
           ${a.broken ? "" : html`<div id="send-after-slot"></div><div id="limits-slot"></div><div id="scope-slot"></div>`}
           <div id="history-slot"></div>
@@ -843,6 +843,7 @@ export async function renderAutomations(host, params) {
     showSendAfter(detail.querySelector("#send-after-slot"), (n) => n.automation === a.id, () => showDetail());
     const table = detail.querySelector("#table-slot");
     if (table) bindTable(table, a.id, s.decision_table || [], () => showDetail());
+    showCheck(detail.querySelector("#check-slot"), a.id, () => showDetail());
     api("/send-afters").then((all) => all.filter((n) => n.automation === a.id).forEach((n) => {
       const el = detail.querySelector(`.auto-since[data-action="${CSS.escape(n.action)}"]`);
       if (!el) return;

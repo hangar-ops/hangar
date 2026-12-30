@@ -496,7 +496,17 @@ impl<S: crate::Scope> Engine<S> {
             "automation".to_string(),
             json_hash(
                 &r.automation.spec,
-                &["permissions", "autopilot", "send_after", "shadow", "analyse", "limits", "reuse_answers", "decision_table"],
+                &[
+                    "permissions",
+                    "autopilot",
+                    "send_after",
+                    "shadow",
+                    "analyse",
+                    "limits",
+                    "reuse_answers",
+                    "decision_table",
+                    "draft_check",
+                ],
             ),
         );
         defs.insert("runbook".into(), hash_hex(r.automation.runbook.as_deref().unwrap_or_default().as_bytes()));

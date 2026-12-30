@@ -177,6 +177,7 @@ async fn decide(h: &H, days_ago: i64, o: Opt) -> Draft {
         delivery: None,
         shadow: o.shadow,
         page: None,
+        check: None,
     };
     if let Some(to) = o.to {
         d.delivery = Some(hangar_core::model::DeliveryTarget { to: vec![to.to_string()], ..Default::default() });
@@ -816,6 +817,11 @@ async fn a_decision_table_row_added_during_the_window_keeps_it_for_the_owner() {
     let change = hangar_engine::decision_table::TableChange::Add(row);
     let preview = h.e.edit_decision_table("digest", change.clone(), None, true).await.expect("previewed");
     h.e.edit_decision_table("digest", change, Some(&preview.hash), false).await.expect("added");
+    // Turning the draft check on only restricts too: it is not in the print, or the draft would come back as autopilot
+    // switched back (the print is asked before the table), not as held by the row.
+    let check = hangar_engine::decision_table::TableChange::Check(true);
+    let preview = h.e.edit_decision_table("digest", check.clone(), None, true).await.expect("previewed");
+    h.e.edit_decision_table("digest", check, Some(&preview.hash), false).await.expect("on");
     let id = d.id.clone();
     h.clock.advance((d.send_at.expect("its window") - h.clock.now()).to_std().expect("positive"));
     wait_for("it to go back", || async { h.e.store().get_draft(&id).await.expect("draft").status == DraftStatus::Pending }).await;

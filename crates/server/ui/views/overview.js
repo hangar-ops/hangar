@@ -39,7 +39,7 @@ function spendCard(l, automations) {
     amount(x),
     id && caps[id] != null ? usd(caps[id]) : "—",
   ]);
-  const kindName = { run: "runs", deliver: "deliveries (never capped)", resolve: "delivery checks", verify: "Verify safety", triage: "triage", describe: "descriptions", analyse: "analyses" };
+  const kindName = { run: "runs", deliver: "deliveries (never capped)", resolve: "delivery checks", verify: "Verify safety", triage: "triage", describe: "descriptions", analyse: "analyses", check: "draft checks", knowledge: "knowledge" };
   const toolName = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
   const byTool = m.by_tool.map(([k, x]) => `${toolName[k] || k || "a command"} ${x.usd > 0 || !x.tokens ? usd(x.usd) : `${mtokens(x.tokens)} tokens`}`).join(" · ");
   const byKind = m.by_kind.map(([k, x]) => `${kindName[k] || k} ${usd(x.usd)}`).join(" · ");

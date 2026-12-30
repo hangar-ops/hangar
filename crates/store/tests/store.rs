@@ -247,6 +247,7 @@ async fn drafts_are_decided_exactly_once() {
         delivery: None,
         shadow: false,
         page: None,
+        check: None,
     };
     // An undo window is claimed only by its own timer (#40 OUT-F03).
     let mut w = d.clone();
@@ -913,6 +914,7 @@ async fn an_automations_drafts_are_counted_per_action_from_its_kept_runs_only() 
         delivery: None,
         shadow: false,
         page: None,
+        check: None,
     };
     let kept = run("a", RunStatus::Succeeded);
     let mut eval = run("a", RunStatus::Succeeded);
@@ -1794,6 +1796,7 @@ async fn the_recipients_of_sent_drafts_are_read_as_distinct_rows() {
         delivery: None,
         shadow: false,
         page: None,
+        check: None,
     };
     for i in 0..5 {
         s.save_draft(draft(&format!("a{i}"), DraftStatus::Sent, "ann@example.org")).await.expect("save");

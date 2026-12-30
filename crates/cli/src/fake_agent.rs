@@ -367,6 +367,12 @@ fn triage(prompt: &str) -> Answer {
     }
     // Codex and Antigravity are given the rules and the task in one prompt (`# Task`): the turn is the task.
     let task = prompt.split_once("\n\n# Task\n\n").map_or(prompt, |(_, t)| t);
+    if task.starts_with("Check the drafts of the automation") {
+        // The draft check: every draft read beside the owner's rules; the demo's drafts go against none.
+        let n = task.matches("\nDraft ").count();
+        let drafts: Vec<Value> = (1..=n).map(|i| json!({ "draft": i, "goes_against": [] })).collect();
+        return answer(vec![], json!({ "drafts": drafts }), 0.003, 1);
+    }
     if task.starts_with("# Change one Hangar automation") {
         return change(task);
     }

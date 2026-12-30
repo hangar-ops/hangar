@@ -1411,6 +1411,7 @@ impl RunEngine {
                 delivery: None,
                 shadow: false,
                 page: None,
+                check: None,
             };
             // Where an agent action's message goes: named by the run, checked
             // by Hangar before it can be sent (`resolve.rs`).
@@ -1574,15 +1575,29 @@ impl RunEngine {
         // saved waiting and carried out only once the whole result is
         // recorded, so a run that could not record part of it sends nothing
         // on its own, and a Retry cannot send anything twice (#18).
+        // The draft check (`draft_check`): every draft that waits or could go on its own is read beside the owner's
+        // rules in one call before any is saved, so none goes, starts a countdown or reaches the Inbox unchecked.
+        // A draft refused or never proposed (its policy is `never`) goes nowhere, so it is not checked.
+        let checked = |policy: &Policy, refused: &bool| !refused && *policy != Policy::Never;
+        let to_check: Vec<&Draft> = classified.iter().filter(|(_, p, _, r)| checked(p, r)).map(|(d, ..)| d).collect();
+        let mut checks = self.check_drafts(run, &to_check).await.into_iter();
         let mut saved = Vec::new();
         for (mut d, policy, broken, refused) in classified {
+            if checked(&policy, &refused) {
+                d.check = checks.next().flatten();
+            }
+            let checked_hold = d.check.as_ref().and_then(hangar_core::draft_check::DraftCheck::held);
             let auto = policy == Policy::Auto && !refused;
-            let go = auto && !held && !shadow && !over_limits;
+            let go = auto && !held && !shadow && !over_limits && checked_hold.is_none();
             if auto && over_limits && !held {
                 d.outcome = Some(OVER_OUTCOME.into());
             } else if auto && held {
                 d.outcome = Some(HELD_OUTCOME.into());
-            } else if auto && shadow {
+            } else if auto && checked_hold.is_some() {
+                d.outcome = checked_hold;
+            }
+            // A shadow draft stays one whatever the check found: the owner's decision on it is shadow evidence all the same.
+            if auto && shadow && !held && !over_limits {
                 d.shadow = true;
             }
             if let Err(e) = self.inner.store.save_draft_for(d.clone(), reg.action(&d.action).map(|a| a.fingerprint())).await {

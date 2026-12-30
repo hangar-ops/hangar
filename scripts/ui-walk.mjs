@@ -1281,6 +1281,25 @@ await step("inbox-table-held", async () => {
   await expect(() => b.eval("document.body.textContent.includes('Waiting for you: your decision table holds drafts like this.') && document.body.textContent.includes('it is not settled yet')"), "why it waits, in the owner's words");
   await shoot("inbox-table-held");
 });
+// The draft check (`draft_check`): on for the review, what it did this month, Turn off… with the exact line; a review
+// it flagged waits in the Inbox with the owner's rule and the check's reason.
+await step("automations-draft-check", async () => {
+  await go("#/automations/pr-review");
+  const c = "[...document.querySelectorAll('.card')].find((c) => c.querySelector('.h')?.textContent.includes('Draft check'))";
+  await expect(() => b.eval(`(() => { const x = ${c}; return !!x && x.textContent.includes('on') && x.textContent.includes('in Spend as draft checks') && x.textContent.includes('[PR #418]'); })()`), "on, and the review it held");
+  await b.eval(`${c}.scrollIntoView({ block: 'center' })`);
+  await shoot("automations-draft-check");
+  await b.click("[data-dc=off]");
+  await b.until("document.querySelector('.dialog')?.textContent.includes('Stop checking')");
+  await expect(() => b.eval("document.querySelector('.dialog .diff')?.textContent.includes('draft_check: true')"), "the exact line that goes");
+  await shoot("automations-draft-check-off");
+  await b.click('.dialog [data-act="no"]');
+});
+await step("inbox-check-flagged", async () => {
+  await go(`#/inbox/${await draftId(/PR #418/)}`);
+  await expect(() => b.eval("document.body.textContent.includes('The draft check found it may go against your own rules.') && document.body.textContent.includes('Your rule: “Run the scheduler benchmarks') && document.body.textContent.includes('quotes no benchmark numbers')"), "the owner's rule and the check's reason");
+  await shoot("inbox-check-flagged");
+});
 // #40 WEB-F05: a long finished transcript is paged through, not cut at the
 // server's first page; past the viewer's cap it says it was cut.
 const longTranscript = async (re, count) => {

@@ -48,6 +48,8 @@ pub enum Kind {
     Verify,
     /// Values derived from a knowledge pack (#15).
     Knowledge,
+    /// A run's drafts checked against the owner's rules (`draft_check`).
+    Check,
 }
 
 impl Kind {
@@ -61,6 +63,7 @@ impl Kind {
             Kind::Deliver => "deliver",
             Kind::Verify => "verify",
             Kind::Knowledge => "knowledge",
+            Kind::Check => "check",
         }
     }
 
@@ -68,7 +71,7 @@ impl Kind {
     /// run even after a raise) and approved deliveries are only counted. A delivery check is skippable (an
     /// unchecked draft stays pending and says so), so it is stopped.
     pub fn capped(self) -> bool {
-        matches!(self, Kind::Run | Kind::Triage | Kind::Describe | Kind::Analyse | Kind::Resolve | Kind::Knowledge)
+        matches!(self, Kind::Run | Kind::Triage | Kind::Describe | Kind::Analyse | Kind::Resolve | Kind::Knowledge | Kind::Check)
     }
 }
 

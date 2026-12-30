@@ -74,6 +74,10 @@ pub struct AutomationSpec {
     /// the run. They only ever restrict.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decision_table: Vec<crate::decision_table::Row>,
+    /// Check each run's drafts against the decision table and the earlier decisions the run was given before they
+    /// reach the owner (`crate::draft_check`): one more AI call per run with drafts, off by default. It only restricts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft_check: bool,
     /// What to do for each kind of finding.
     #[serde(default)]
     pub on_finding: Vec<FindingRule>,

@@ -664,6 +664,7 @@ mod tests {
             delivery: None,
             shadow: false,
             page: None,
+            check: None,
         };
         let p = prompt(&a, &d, "mcp__send", Deliver::Send, None, &[], None);
         let after = p.split_once("Target (data").expect("target block").1;
@@ -716,6 +717,7 @@ mod tests {
             }),
             shadow: false,
             page: None,
+            check: None,
         };
         let to = ["a@x.org".to_string()];
         let p = prompt(&a, &d, "mcp__send", Deliver::Send, None, &to, None);

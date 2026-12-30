@@ -128,6 +128,7 @@ fn approved(e: &Engine, run_id: &str) -> Draft {
         delivery: None,
         shadow: false,
         page: None,
+        check: None,
     }
 }
 

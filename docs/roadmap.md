@@ -174,8 +174,13 @@ run. Rows only restrict.
 unless you stop it still need their streak, and now also a whole record since the
 print as convincing as that streak alone (a Beta belief that 9 in 10 drafts go out
 as written): a clean streak is offered as before, a record with changes in it asks
-for more unchanged drafts. It only withholds. Next: a draft check against the
-decision table and precedents before a draft reaches the Inbox.
+for more unchanged drafts. It only withholds.
+
+**A draft check (done 2026-12-31):** opt-in per automation (`draft_check: true`).
+One AI call per run with drafts, when there are rows or earlier decisions to check
+against, reads them beside the whole table and the precedents before any reaches
+the Inbox. It holds one that may go against them, or any it could not check, and
+such a draft is decided only in the Inbox, where what it found is shown.
 
 ### 5. Budgets and a cost ledger (#5, done)
 

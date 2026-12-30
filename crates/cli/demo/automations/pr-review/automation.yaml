@@ -43,6 +43,7 @@ decision_table:                        # my own rules for cases like these: they
   - about: [scheduler]
     outcome: tell
     words: "Run the scheduler benchmarks and quote the numbers in the review."
+draft_check: true                      # read each run's drafts beside these rules and my earlier decisions first
 on_finding:
   - { when: a required check fails, then: "draft a request for changes, for approval, with the failing output, and a required item" }
   - { when: a missing licence header, then: a recommended item for the agent to open a follow-up PR }

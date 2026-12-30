@@ -46,6 +46,7 @@ pub mod derive;
 pub mod describe;
 pub mod desktop;
 pub mod disk;
+pub mod draft_check;
 pub mod drafts;
 pub mod drops;
 mod engine;

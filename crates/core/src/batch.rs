@@ -31,6 +31,7 @@ str_enum! {
         Shadow => "shadow",
         Held => "held",
         Flagged => "flagged",
+        Checked => "checked",
         Policy => "policy",
         Contract => "contract",
         ContractEdited => "contract_edited",
@@ -55,6 +56,7 @@ impl Alone {
             Alone::Shadow => "its automation is in shadow mode",
             Alone::Held => "its automation is held after a possible prompt injection",
             Alone::Flagged => "its case is flagged for possible prompt injection",
+            Alone::Checked => "the draft check found it may go against your rules, or could not check it",
             Alone::Policy => "its policy is not approve: Hangar held it for you",
             Alone::Contract => "it breaks its action's contract",
             Alone::ContractEdited => "its action's definition changed after it was proposed",
@@ -107,6 +109,9 @@ pub fn alone(f: &Facts) -> Option<Alone> {
     }
     if f.flagged {
         return Some(Alone::Flagged);
+    }
+    if d.check.as_ref().is_some_and(crate::draft_check::DraftCheck::holds) {
+        return Some(Alone::Checked);
     }
     if d.policy != Policy::Approve || f.policy_now == Some(Policy::Never) {
         return Some(Alone::Policy);
@@ -229,6 +234,7 @@ mod tests {
             delivery: None,
             shadow: false,
             page: None,
+            check: None,
         }
     }
 
@@ -342,5 +348,12 @@ mod tests {
         d.page.as_mut().expect("page").unchecked = Some("not read".into());
         assert_eq!(facts(&d), Some(Alone::Unchecked));
         assert!(Alone::PageChange.reason().contains("own page"));
+        // A draft the draft check flagged, or could not check, is decided on its own page, where that is shown.
+        d.page.as_mut().expect("page").unchecked = None;
+        assert_eq!(facts(&d), None);
+        d.check = Some(crate::draft_check::DraftCheck::failed(1, "Codex", "timed out"));
+        assert_eq!(facts(&d), Some(Alone::Checked));
+        assert!(Alone::Checked.reason().contains("draft check"));
+        d.check = None;
     }
 }

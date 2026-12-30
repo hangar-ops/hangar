@@ -61,6 +61,7 @@ fn draft(run_id: &str, policy: Policy, status: DraftStatus, shadow: bool, decide
         delivery: None,
         shadow,
         page: None,
+        check: None,
     }
 }
 

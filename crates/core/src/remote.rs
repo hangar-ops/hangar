@@ -94,6 +94,8 @@ pub enum Refusal {
     /// Its action's connector is not in `connectors.yaml`: whether its tools are
     /// destructive cannot be told, so it fails closed.
     UnknownConnector,
+    /// The draft check found it may go against the owner's rules, or could not check it: decided where that is shown.
+    Checked,
 }
 
 impl Refusal {
@@ -106,6 +108,7 @@ impl Refusal {
             Refusal::Held => "its automation is held, or its case is flagged, for possible prompt injection.",
             Refusal::Contract => "it breaks its action's contract.",
             Refusal::Unchecked => "Hangar has not checked where it goes.",
+            Refusal::Checked => "the draft check found it may go against your rules, or could not check it.",
             Refusal::PageChange => "it changes a page that exists: its diff is decided on its own page.",
             Refusal::NoUndo => "its action publishes a page that the connector cannot take back.",
             Refusal::UnknownConnector => "its action's connector is not in connectors.yaml, so its tools cannot be judged.",
@@ -203,6 +206,9 @@ pub fn action_refusal(action: Option<&ActionSpec>, connector: Option<&ConnectorS
 
 /// [`action_refusal`] for what one draft does: a change to a page that exists is never offered in a chat.
 pub fn draft_refusal(d: &crate::model::Draft) -> Option<Refusal> {
+    if d.check.as_ref().is_some_and(crate::draft_check::DraftCheck::holds) {
+        return Some(Refusal::Checked);
+    }
     d.page.as_ref().is_some_and(|p| p.mode.changes_existing()).then_some(Refusal::PageChange)
 }
 
@@ -580,6 +586,7 @@ mod tests {
             delivery: Some(DeliveryTarget { to: vec!["dev@example.org".into()], ..Default::default() }),
             shadow: false,
             page: None,
+            check: None,
         }
     }
 
@@ -940,6 +947,7 @@ mod tests {
             Refusal::UnknownConnector,
             Refusal::PageChange,
             Refusal::NoUndo,
+            Refusal::Checked,
         ] {
             assert!(r.reason().ends_with('.'));
         }
@@ -1067,6 +1075,7 @@ mod tests {
             delivery: None,
             shadow: false,
             page: None,
+            check: None,
         };
         assert_eq!(draft_refusal(&d), None);
         let page = |mode| PageWrite { mode, page: "p".into(), own: false, resolved: None, base: None, unchecked: None, written: None };
@@ -1074,5 +1083,10 @@ mod tests {
         assert_eq!(draft_refusal(&d), None);
         d.page = Some(page(Mode::Append));
         assert_eq!(draft_refusal(&d), Some(Refusal::PageChange));
+        // A draft the draft check flagged or could not check is never offered in a chat, whatever else it is.
+        d.check = Some(crate::draft_check::DraftCheck::failed(1, "Codex", "timed out"));
+        assert_eq!(draft_refusal(&d), Some(Refusal::Checked));
+        d.check.as_mut().expect("check").verdict = crate::draft_check::Verdict::Clear;
+        assert_eq!(draft_refusal(&d), Some(Refusal::PageChange), "a clear check changes nothing");
     }
 }

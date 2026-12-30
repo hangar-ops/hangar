@@ -108,6 +108,7 @@ async fn draft(h: &H, action: &str, policy: Policy) -> Draft {
         delivery: None,
         shadow: false,
         page: None,
+        check: None,
     };
     h.e.store().save_draft(d.clone()).await.expect("draft");
     d

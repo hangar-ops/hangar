@@ -195,6 +195,7 @@ pub fn routes() -> Router<Engine> {
         .route("/suggestions/{id}/delay", post(suggestions::offer_delay))
         .route("/automations/{id}/decision-table", post(decision_table::add))
         .route("/automations/{id}/decision-table/remove", post(decision_table::remove))
+        .route("/automations/{id}/draft-check", get(decision_table::check_view).post(decision_table::check))
         .route("/runs/{id}/rule", get(decision_table::rule))
         .route("/automations/{id}/send-after", post(suggestions::edit_send_after))
         .route("/automations/{id}/send-after/undo", post(suggestions::undo_send_after))

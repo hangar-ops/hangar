@@ -221,6 +221,28 @@ impl Store {
         self.call(move |c| Ok(totals(c, &p, a.as_deref())?)).await
     }
 
+    /// Spend in a period of one kind of call (`run`, `check`, …) for one automation.
+    pub async fn spend_of_kind(&self, period: &str, automation: &str, kind: &str) -> Result<Totals> {
+        let (p, a, k) = (period.to_string(), automation.to_string(), kind.to_string());
+        self.call(move |c| {
+            Ok(c.query_row(
+                &format!("SELECT {SUM} FROM spend WHERE period = ?1 AND automation_id = ?2 AND kind = ?3"),
+                params![p, a, k],
+                |r| {
+                    Ok(Totals {
+                        usd: r.get(0)?,
+                        tokens: r.get::<_, i64>(1)?.max(0) as u64,
+                        calls: r.get::<_, i64>(2)? as usize,
+                        unknown: r.get::<_, i64>(3)? as usize,
+                        skipped: r.get::<_, i64>(4)? as usize,
+                        held: r.get(5)?,
+                    })
+                },
+            )?)
+        })
+        .await
+    }
+
     /// Spend in a period grouped by `automation_id`, `tool` or `kind`.
     pub async fn spend_by(&self, period: &str, by: &'static str) -> Result<Vec<(String, Totals)>> {
         let p = period.to_string();

@@ -118,6 +118,7 @@ decision_table:                        # your own rules for cases like these (se
     action: list-reply                 # hold and never: only this action's drafts (left out: any draft)
     outcome: hold                      # hold | never | tell
     words: "Wait for the storage split to land before approving anything that builds on it."
+draft_check: true                      # read each run's drafts beside your rules first (see The draft check); off by default
 
 on_finding:                            # given to the agent verbatim
   - { when: every check passes, then: Draft an approval listing the checks that ran. }
@@ -314,6 +315,17 @@ Rules you keep for an automation's cases, under `decision_table:` in its file. Y
 - **Changes:** adding or removing a row from the app shows the exact lines first, is written only if the file is as shown, and is audited. A table not written as a block list two spaces in is left for you to edit by hand. At most 50 rows; a row's words are one line of at most 300 characters.
 - An answer given again (below) needs the same rows to apply: a new row asks anew.
 
+### The draft check
+
+A row holds only drafts whose case has every one of its words. With `draft_check: true` in an automation's file (off by default; **Turn on…** on its Draft check card), Hangar also reads what each draft says before it reaches you.
+
+- **What it is:** when a run ends with drafts, one AI call reads all of them beside every row of the automation's decision table (whatever their words) and the earlier decisions the run was given. It is asked which of those each draft may go against: doing what a rule says not to, leaving out what a rule says to do, or doing again what you rejected or corrected on a similar case. The call runs on your default AI tool, with its triage model and no tools, and is counted in Spend as **draft checks**.
+- **Where you decide it:** only in the Inbox, where what it found is shown: a draft it flagged or could not check is never put in a batch to review together, nor offered with buttons in a chat or a notification.
+- **When it is made:** only for a real run (never an eval or a model trial's twin), only when the run has drafts that are not refused, and only when there is something to check against. A run with no rows and no earlier decisions makes no call.
+- **What it does:** a draft it flags waits for you, even when its action is `auto`, under earned autopilot, or with a send-after countdown. So does every draft of a run whose check could not be done: the tool not ready, an error, a timeout (2 minutes), the month's budget spent, or an answer Hangar could not read. The Inbox shows what it found: your rule or decision in your own words (Hangar keeps them, the check only names them by number) and the check's one-line reason. A draft that waits for you anyway shows the same note. The check reads a draft as the run wrote it: an edit of yours is not checked again.
+- **It only restricts:** it never sends, refuses or changes a draft, and turning it on or off does not switch an earned autopilot back. It can miss what a rule means, and it can flag what is fine: your rows, policies and contracts stay the limits.
+- **What it costs and did:** the automation's Draft check card shows this month's runs checked, drafts held, drafts it could not check, the cost and the last draft it held. Turning it on or off shows the exact line first, is written only if the file is as shown, and is audited.
+
 ### The same question again: the earlier answer
 
 A run you start by hand that asks exactly what an earlier run asked, while nothing that run could read has changed, gets that run's answer at once instead of a new one. It costs nothing, no AI tool runs, and the run page says where the answer came from. **Run fresh** on that page (or `hangar run <id> --fresh`) asks again, and the new answer is the one given next time.
@@ -328,7 +340,7 @@ A run you start by hand that asks exactly what an earlier run asked, while nothi
 
 ### Budgets and the spend ledger
 
-Every AI-tool call Hangar makes is recorded in the spend ledger: runs, triage, descriptions, analyses, delivery checks, deliveries and Verify safety. Each records its cost, its tokens and what it was for. The Overview's **Spend this month** card shows the total against the home's cap, spend by automation, by AI tool and by kind, calls whose cost is unknown, and the last months.
+Every AI-tool call Hangar makes is recorded in the spend ledger: runs, triage, descriptions, analyses, delivery checks, draft checks, deliveries and Verify safety. Each records its cost, its tokens and what it was for. The Overview's **Spend this month** card shows the total against the home's cap, spend by automation, by AI tool and by kind, calls whose cost is unknown, and the last months.
 
 **Caps** are in USD per calendar month (local time):
 - `budget.monthly_usd` in `hangar.yaml` for the whole home;
@@ -339,7 +351,7 @@ Both apply. Tokens are shown but never capped, because each AI tool counts them 
 **Over a cap:**
 - A new run (manual, scheduled, from an event, a retry or a re-run) is refused, with the file to edit. No run is created.
 - The scheduler skips the automation, so events wait at their source until next month or a raise.
-- Triage, descriptions, analyses and delivery checks wait too (an unchecked draft stays pending and says why).
+- Triage, descriptions, analyses and delivery checks wait too (an unchecked draft stays pending and says why). A draft check is not made: that run's drafts wait for you as not checked, even those that could have gone on their own.
 - A spend ledger that cannot be read or written stops them as well: Hangar does not assume there is room in a month it cannot see.
 - You get one required item and one notification per cap per month (claimed once in the database, so starts racing each other, or a second process on the home, make one), and a notice at 80%.
 

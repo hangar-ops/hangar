@@ -99,6 +99,9 @@ never from memory: run `hangar docs automation` (and `hangar docs home`,
   must all be in the case, `outcome: hold | never | tell`, their `words`).
   Write a row only when the person states such a rule; never to widen what
   the automation may do (a row can only hold, refuse or tell).
+- `draft_check: true`: read each run's drafts beside the table and the owner's
+  earlier decisions before they reach them (one more AI call per run with
+  drafts). Leave it out unless the person asks for it: it is a cost they choose.
 - `health`: a check for anything the run cannot work without (a login, a
   service), with a `remedy` that is a command when it can be.
 - Link `skills`, `knowledge`, `guidelines` by id; local ones (in the

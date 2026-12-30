@@ -281,6 +281,7 @@ pub async fn seed(engine: &Engine, with_running: bool) -> Result<Seeded> {
     reused_answer(engine).await?;
     precedents(engine).await?;
     held_by_table(engine).await?;
+    flagged_by_check(engine).await?;
 
     // The digest's week notes you approved ten times without a change (#44):
     // Hangar offers to let them send on their own.
@@ -393,6 +394,7 @@ async fn delayed_send(engine: &Engine) -> Result<()> {
             delivery: None,
             shadow: false,
             page: None,
+            check: None,
         };
         let waiting = draft.clone();
         engine.store().save_run(run).await?;
@@ -466,6 +468,7 @@ async fn send_after_offer(engine: &Engine) -> Result<()> {
             delivery: Some(hangar_core::model::DeliveryTarget { to: vec!["dev@lists.example.org".into()], ..Default::default() }),
             shadow: false,
             page: None,
+            check: None,
         };
         let signal = Signal {
             id: hangar_core::model::new_id(),
@@ -552,6 +555,7 @@ async fn earned_autopilot(engine: &Engine) -> Result<()> {
             delivery: None,
             shadow: false,
             page: None,
+            check: None,
         };
         let signal = Signal {
             id: hangar_core::model::new_id(),
@@ -649,6 +653,7 @@ async fn batch_replies(engine: &Engine) -> Result<()> {
             delivery: Some(hangar_core::model::DeliveryTarget { to: vec![list.into()], ..Default::default() }),
             shadow: false,
             page: None,
+            check: None,
         };
         engine.store().save_run(run).await?;
         let hash = engine.registry().actions.get("list-reply").map(|a| a.fingerprint());
@@ -952,6 +957,81 @@ async fn held_by_table(engine: &Engine) -> Result<()> {
         delivery: Some(hangar_core::model::DeliveryTarget { to: vec!["dev@lists.example.org".into()], ..Default::default() }),
         shadow: false,
         page: None,
+        check: None,
+    };
+    engine.store().save_run(run).await?;
+    engine.store().save_draft(draft).await?;
+    Ok(())
+}
+
+/// A review the draft check flagged (`draft_check`): its case has no word of the table's scheduler row, so the row
+/// did not apply, but the reply approves a scheduler change without the benchmark numbers that row asks for. Its
+/// policy is approve, so it waits as any draft, with what the check found.
+async fn flagged_by_check(engine: &Engine) -> Result<()> {
+    use hangar_core::draft_check::{DraftCheck, Finding, Rule, RuleKind, Verdict};
+    use hangar_core::enums::{Closure, TriggerKind};
+    let now = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let rows = engine.registry().automations.get("pr-review").map(|a| a.spec.decision_table.clone()).unwrap_or_default();
+    let row = rows.iter().find(|r| r.about == ["scheduler"]).context("the demo's pr-review decision table has no scheduler row")?;
+    let title = "[PR #418] Batch the queue reads in the dispatcher";
+    let run = hangar_core::model::Run {
+        id: hangar_core::model::new_id(),
+        automation_id: "pr-review".into(),
+        case_id: None,
+        trigger: TriggerKind::Manual,
+        title: title.into(),
+        status: RunStatus::Succeeded,
+        closure: Closure::Closed,
+        summary: Some(hangar_core::outside::Outside::new("Tests, lint and licence headers pass. Drafted an approving review.".into())),
+        error: None,
+        inputs: json!({}),
+        event: Some(json!({ "id": "<pr418@lists.example.org>", "title": title })),
+        findings: vec![],
+        cost_usd: Some(0.42),
+        agent: Some(Agent::Claude),
+        model: Some("sonnet".into()),
+        tokens: None,
+        steps: vec![],
+        deadline: None,
+        context: Default::default(),
+        created_at: now,
+        started_at: Some(now),
+        finished_at: Some(now + chrono::Duration::minutes(3)),
+        kind: hangar_core::model::RunKind::Real,
+        eval: None,
+        stop: None,
+    };
+    let check = DraftCheck {
+        verdict: Verdict::Flagged,
+        rules: rows.len(),
+        found: vec![Finding {
+            rule: Rule { kind: RuleKind::Row, words: row.words.clone(), about: None, link: None },
+            why: "The review approves a change to how the scheduler reads its queue but quotes no benchmark numbers.".into(),
+        }],
+        error: None,
+        by: "Claude Code · haiku".into(),
+    };
+    let draft = hangar_core::model::Draft {
+        id: hangar_core::model::new_id(),
+        run_id: run.id.clone(),
+        automation_id: "pr-review".into(),
+        action: "list-reply".into(),
+        target: None,
+        subject: Some(format!("Re: {title}")),
+        body: "+1 (review only). Batching the reads should make the scheduler loop faster; tests, lint and licence headers pass.".into(),
+        rationale: None,
+        policy: hangar_core::enums::Policy::Approve,
+        status: hangar_core::enums::DraftStatus::Pending,
+        outcome: None,
+        created_at: now + chrono::Duration::minutes(3),
+        decided_at: None,
+        send_at: None,
+        nothing_sent: false,
+        changed: vec![],
+        delivery: Some(hangar_core::model::DeliveryTarget { to: vec!["dev@lists.example.org".into()], ..Default::default() }),
+        shadow: false,
+        page: None,
+        check: Some(check),
     };
     engine.store().save_run(run).await?;
     engine.store().save_draft(draft).await?;

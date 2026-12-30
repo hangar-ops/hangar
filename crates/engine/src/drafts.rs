@@ -1052,6 +1052,10 @@ impl<S: crate::Scope> Engine<S> {
                     None => self.wait_for_owner(d, actor, stop.held()).await,
                 };
             }
+            // The draft check found it may go against the owner's rules, or could not be done.
+            if let Some(why) = d.check.as_ref().and_then(hangar_core::draft_check::DraftCheck::held) {
+                return self.wait_for_owner(d, actor, why).await;
+            }
         }
         // The Inbox shows "not checked" to the owner; an automatic send has
         // nobody to see it, so it waits for the owner as if its policy were
@@ -1339,6 +1343,7 @@ mod tests {
             delivery: None,
             shadow: false,
             page: None,
+            check: None,
         };
         let payload: String = "Looks good to me, thanks".chars().flat_map(|c| [c, '\u{200c}', '\u{200d}']).collect();
         d.body = payload.clone();
@@ -1377,6 +1382,7 @@ mod tests {
             delivery: None,
             shadow: false,
             page: None,
+            check: None,
         };
         d.body = "see you soon \u{2764}\u{fe0f}".into();
         assert!(hidden_text(&d).is_empty());

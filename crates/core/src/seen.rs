@@ -333,6 +333,7 @@ mod tests {
             }),
             shadow: false,
             page: None,
+            check: None,
         }
     }
 

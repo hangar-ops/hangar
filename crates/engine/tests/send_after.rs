@@ -254,6 +254,7 @@ async fn make_at(
         delivery: None,
         shadow: false,
         page: None,
+        check: None,
     };
     // A reply to people the run named; the action that searches the mailbox names nobody.
     if agent && action != "search" {
@@ -574,6 +575,33 @@ async fn every_exclusion_waits_in_the_inbox() {
     }]);
     h.e.store().save_run(run).await.expect("run");
     waits(&h, &d, "your decision table holds drafts like this").await;
+    // A draft the draft check flagged, or could not check.
+    make(&h, "digest", "log", "earlier", DraftStatus::Sent).await;
+    let mut d = make(&h, "digest", "log", "Digest ready", DraftStatus::Pending).await;
+    d.id = new_id();
+    d.check = Some(hangar_core::draft_check::DraftCheck::failed(1, "Claude Code", "timed out"));
+    h.e.store().save_draft(d.clone()).await.expect("draft");
+    h.e.register_countdown(&d).await;
+    waits(&h, &d, "the draft check could not be done").await;
+    make(&h, "digest", "log", "earlier", DraftStatus::Sent).await;
+    let mut d = make(&h, "digest", "log", "Digest ready", DraftStatus::Pending).await;
+    d.id = new_id();
+    let rule = hangar_core::draft_check::Rule {
+        kind: hangar_core::draft_check::RuleKind::Row,
+        words: "The digest waits for me.".into(),
+        about: None,
+        link: None,
+    };
+    d.check = Some(hangar_core::draft_check::DraftCheck {
+        verdict: hangar_core::draft_check::Verdict::Flagged,
+        rules: 1,
+        found: vec![hangar_core::draft_check::Finding { rule, why: "w".into() }],
+        error: None,
+        by: "Claude Code".into(),
+    });
+    h.e.store().save_draft(d.clone()).await.expect("draft");
+    h.e.register_countdown(&d).await;
+    waits(&h, &d, "Held by the draft check: it may go against “The digest waits for me.”").await;
     // A snoozed draft.
     let d = waiting(&h, "log", "Digest ready").await;
     h.e.snooze("draft", &d.id, hangar_engine::snooze::SnoozeFor::Preset("3h".into()), false).await.expect("snoozed");

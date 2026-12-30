@@ -100,6 +100,7 @@ fn draft(subject: &str, status: DraftStatus, policy: Policy, decided: Option<Dat
         delivery: None,
         shadow: false,
         page: None,
+        check: None,
     }
 }
 

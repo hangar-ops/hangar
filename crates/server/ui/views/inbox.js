@@ -169,6 +169,27 @@ const RING = { pending: "queued", sending: "running", approved: "running", sent:
 let countdown = null;
 
 /** A draft replaced by a newer one: link to the newer draft named in its outcome. */
+/** What the draft check found (`d.check`), when it flagged the draft or could not be done; "" otherwise. The rules are
+ *  the owner's own words, kept by Hangar; the reasons are the check's, outside text. */
+function checkAlert(d, pending) {
+  const c = d.check;
+  if (!c || c.verdict === "clear") return "";
+  const held = pending && /^Held(:| by) the draft check/.test(d.outcome || "");
+  const lead = held ? html`Its action's policy is <b>auto</b>, but before it went out ` : html`Before it reached you, `;
+  const tail = held ? "Nothing was sent; decide it as any other draft." : pending ? "Decide it as any other draft." : "You decided it after that.";
+  if (c.verdict === "failed") {
+    return alert(held ? "Waiting for you: the draft check could not be done." : "The draft check could not be done.",
+      html`${held ? html`Its action's policy is <b>auto</b>, so it does not go unchecked: ` : ""}${c.error || "no answer"}. ${tail}`, "warn");
+  }
+  const rule = (r) => {
+    const href = r.link && r.link.startsWith("#/") ? r.link : "";
+    const which = r.kind === "row" ? html`Your rule` : href ? html`${lnk("Your earlier decision", href)}` : html`Your earlier decision`;
+    return html`${which}${r.about ? html` on “${r.about}”` : ""}: “${r.words}”`;
+  };
+  return alert(held ? "Waiting for you: the draft check found it may go against your own rules." : "The draft check found it may go against your own rules.",
+    html`${lead}${c.by} read it beside ${c.rules === 1 ? "1 of your rules and decisions" : `${c.rules} of your rules and decisions`}. ${tail} The check can be wrong.${c.found.map((f) => html`<div class="muted">${rule(f.rule)}</div><div class="muted">The check: “${f.why}”</div>`)}`, "warn");
+}
+
 function supersededNote(d) {
   const newer = /\(([0-9a-f]{20,})\)/.exec(d.outcome || "")?.[1];
   return alert("Replaced by a newer draft.", html`A later run of ${d.automation_id} drafted this reply again before anyone decided, so only ${newer ? lnk("the newer draft", `#/inbox/${newer}`) : "the newer draft"} can be sent.`);
@@ -325,7 +346,7 @@ export async function renderInbox(host, params) {
       runRing(RING[d.status] || "cancelled"),
       html`<a href="${hashFor(`#/inbox/${d.id}`, p.query)}">${d.subject || d.action_name || d.action}</a>`,
       ago(d.created_at),
-      meta([cdTag(d), d.flagged ? html`<span class="bad">flagged case</span>` : "", neverTag(d), d.shadow ? html`<span class="info">shadow</span>` : "", d.action_name || d.action, d.run_title || d.automation_id, d.status === "failed" && d.nothing_sent ? "failed · nothing sent" : d.status !== "pending" ? label(d.status) : ""]),
+      meta([cdTag(d), d.flagged ? html`<span class="bad">flagged case</span>` : "", d.check && d.check.verdict !== "clear" ? html`<span class="warn">${d.check.verdict === "failed" ? "not checked" : "check flagged"}</span>` : "", neverTag(d), d.shadow ? html`<span class="info">shadow</span>` : "", d.action_name || d.action, d.run_title || d.automation_id, d.status === "failed" && d.nothing_sent ? "failed · nothing sent" : d.status !== "pending" ? label(d.status) : ""]),
       { on: d.id === p.id, id: d.id },
     )), away]);
     wireSnoozed(rowsEl, async () => { await refresh(); await showDetail(); });
@@ -1055,6 +1076,7 @@ export async function renderInbox(host, params) {
       : chat && d.status === "rejected" ? alert(`Rejected from ${chat}.`, `You rejected it in ${chat}${d.remote?.decided_by === "reply" ? " by a reply" : " with the button"}; the message there says so. A reason you gave is the Outcome below.`, "ok")
       : chat && ["sent", "approved", "drafted"].includes(d.status) ? alert(`Approved from ${chat}.`, `You pressed Approve in ${chat}${d.status === "approved" ? "; it is being sent now" : ""}. The Decision card below says what came of it.`, "ok") : "";
     const inboxOnly = pending && d.remote?.inbox_only ? alert(`Inbox only: ${d.remote.inbox_only}`, "No chat or notification offers buttons for this draft; decide it here. The decision is recorded as made in the Inbox.", "info") : "";
+    const checkNote = checkAlert(d, pending);
     const pageStatus = page ? pg.status(d, left) : [];
     const status = chatNote ? chatNote : pageStatus.length ? html`${pageStatus}` : cdBanner(d, left, seenSt.held?.id === d.id ? seenSt.held : null) || (d.status === "sending" && d.outcome === "Autopilot: it sends once its undo window is over."
       ? alert(html`Autopilot: sends in <span id="send-left">${left()}</span> s.`, html`It goes on its own because ${d.action_name || d.action} is on autopilot for ${d.automation_id} and this draft is inside what it may send. <b>Undo</b> puts it back here unchanged and switches autopilot off for this action; so does rejecting it. Send now skips the wait.`, "info")
@@ -1079,6 +1101,7 @@ export async function renderInbox(host, params) {
       ${d.shadow && d.status === "pending" ? alert("Shadow: it would have gone on its own.", html`Its action's policy is <b>auto</b>, but ${d.automation_id} is in shadow mode until you have approved its drafts as written on enough runs. Approve it unchanged to count this run; edit or reject it and this run does not count.`, "info") : ""}
       ${d.flagged ? alert("From a case flagged for possible prompt injection.", html`${/^Held for you/.test(d.outcome || "") ? "Its action's policy is auto, but Hangar held it: " : ""}the run that wrote it ${lnk("tripped a check", `#/runs/${d.run_id}`)} after reading outside text. Read every word and where it goes before sending; the run may have been steered.`, "bad") : ""}
       ${inboxOnly}
+      ${checkNote}
       ${status}
       ${cdCard(d)}
       ${page ? html`<div id="page-body">${pg.bodyCard(d)}</div>` : card({ title: pending ? "Text (edit before approving)" : "Text", right: html`${pending ? html`<span class="muted edited-tag" hidden>Edited · kept while this page updates</span>` : ""}${btn("Copy", { icon: "copy", cls: "sm", data: { copy: d.body } })}`, body: pending

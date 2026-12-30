@@ -41,6 +41,7 @@ lifecycle: single  # each review run is its own piece of work
 # Your own rules for some cases: every word must be in the case; they only hold, refuse or tell. For example:
 # decision_table:
 #   - { about: [release, notes], action: github-comment, outcome: hold, words: "Release notes wait for me." }
+# draft_check: true   # also read each run's drafts beside those rules first: one more AI call per run with drafts, when there are rules to check against
 # What Hangar may suggest for it (all, by default). For example:
 # analyse: { skip: [trigger.schedule, executor.model], min_signals: 5 }
 # analyse: { auto: low }   # apply its own guideline rules once every eval passes with them

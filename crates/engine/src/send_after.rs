@@ -152,6 +152,9 @@ impl<S: crate::Scope> Engine<S> {
         if let Some(stop) = self.table_holds(d).await {
             return Can::No(format!("your decision table holds drafts like this ({})", stop.held()));
         }
+        if let Some(why) = d.check.as_ref().and_then(hangar_core::draft_check::DraftCheck::held) {
+            return Can::No(why);
+        }
         // What the action is, whether or not an entry exists: a send nobody can take back, one the owner's own rules keep
         // from going unattended, one carried out by hand or only drafted.
         if let Some(a) = reg.action(&d.action) {

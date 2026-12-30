@@ -59,6 +59,7 @@ fn draft(id: &str, status: DraftStatus, page: Option<PageWrite>) -> Draft {
         delivery: None,
         shadow: false,
         page,
+        check: None,
     }
 }
 

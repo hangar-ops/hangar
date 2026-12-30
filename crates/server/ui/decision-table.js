@@ -3,8 +3,9 @@
 // row. Every change shows the exact lines first and is written only with the file's hash as shown.
 
 import { api, post } from "./api.js";
-import { html, v, card, btn, tbl, lnk, pill, chip, diff, field, select, check, input } from "./components.js";
-import { dialog, toast } from "./page.js";
+import { html, v, card, btn, tbl, lnk, pill, chip, diff, field, select, check, input, grid, kv } from "./components.js";
+import { dialog, toast, ago } from "./page.js";
+import { usd } from "./utils.js";
 
 const lines = (text) => text.split("\n").filter(Boolean).map((l) => [l[0] === "+" || l[0] === "-" ? l[0] : "", l.replace(/^[+-] ?/, "")]);
 export const OUTCOME = { hold: ["holds it for you", "warn"], never: ["never proposed", "bad"], tell: ["tells the run", "info"] };
@@ -132,4 +133,49 @@ export async function makeRule(runId, auto, source) {
   const d = await dialog("Make this decision a rule", body, html`${btn("Cancel", { kind: "quiet", data: { act: "no" } })}${btn("Add the row", { kind: "primary", icon: "check", data: { act: "yes" } })}`, { icon: "check", wide: true, onOpen });
   if (d?.act !== "yes" || !shown) return false;
   return write(auto, "decision-table", { row: shown.row }, shown.hash, `Row added to ${auto}'s decision table · saved to ${shown.file}`);
+}
+
+/** The draft check's card (`draft_check`), under the table: whether it is on, and what it did this month. */
+export function checkCard(auto, c) {
+  const on = c.on;
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  const body = on
+    ? grid(3, [
+      kv("This month", n(c.runs, "run with drafts checked", "runs with drafts checked"), `${c.flagged} flagged · ${c.unchecked} could not be checked · both wait for you`),
+      kv("Cost", c.spend.calls ? usd(c.spend.usd) : "none yet", `${c.by} · in Spend as draft checks`),
+      kv("Last held", c.last_flagged ? lnk(c.last_flagged.subject || "a draft", `#/inbox/${c.last_flagged.draft_id}`) : "none this month", c.last_flagged ? ago(c.last_flagged.at) : ""),
+    ])
+    : html`<div class="pad"><div>A row holds only drafts whose case has every one of its words. The draft check also reads what each draft says beside these rows and the earlier decisions its run was given, and holds one that may go against them.</div><div class="muted">One AI call per run with drafts, when there are rows or earlier decisions to check against, on ${c.by}, with no tools.${c.spend.calls ? html` This month so far: ${usd(c.spend.usd)} over ${c.spend.calls} calls.` : ""}</div></div>`;
+  return card({ icon: "shield", title: "Draft check", aside: on ? "on" : "off",
+    right: btn(on ? "Turn off…" : "Turn on…", { cls: "sm", kind: on ? "quiet" : "", data: { dc: on ? "off" : "on", auto } }),
+    body,
+    note: on ? html`A draft it flags waits for you, whatever its policy, with the rule and the reason. It can miss: the rows above and your permissions stay the limits. Set by <span class="mono">draft_check: true</span> in <span class="mono">automation.yaml</span>.` : "" });
+}
+
+/** Fill `slot` with the draft check's card and wire Turn on… / Turn off…; `redraw` runs after a change. */
+export async function showCheck(slot, auto, redraw) {
+  if (!slot) return;
+  let c;
+  try { c = await api(`/automations/${auto}/draft-check`); } catch (e) {
+    slot.innerHTML = v(card({ icon: "shield", title: "Draft check", body: html`<div class="empty-line">Could not load it: ${e.message}</div>` }));
+    return;
+  }
+  slot.innerHTML = v(checkCard(auto, c));
+  const b = slot.querySelector("[data-dc]");
+  if (!b) return;
+  b.onclick = async () => {
+    const on = b.dataset.dc === "on";
+    let dry;
+    try {
+      dry = await post(`/automations/${auto}/draft-check`, { on, dry_run: true });
+    } catch (e) { toast(`Not changed: ${e.message}`, "bad"); redraw(); return; }
+    const what = on
+      ? html`<div>From its next run, each run with drafts makes one more AI call on ${c.by}, with no tools, counted in Spend as draft checks${c.rules ? "" : ". With no rows in its table, only runs given earlier decisions are checked"}.</div><div class="muted">A draft it flags waits for you, even when its policy is auto or send unless you stop it. A check that cannot be done holds that run's automatic drafts the same way. It never sends, refuses or changes a draft, and it does not switch autopilot back.</div>`
+      : html`<div class="muted">From its next run, drafts are no longer checked. Drafts already held stay in the Inbox for you.</div>`;
+    const d = await dialog(on ? `Check ${auto}'s drafts before they reach you?` : `Stop checking ${auto}'s drafts?`,
+      html`<div class="stack"><div>Hangar ${on ? "adds this line to" : "removes this line from"} <span class="mono">${dry.file}</span>:</div>${diff(lines(dry.diff))}${what}</div>`,
+      html`${btn("Cancel", { kind: "quiet", data: { act: "no" } })}${btn(on ? "Turn on" : "Turn off", { kind: "primary", icon: on ? "check" : "x", data: { act: "yes" } })}`, { icon: "shield", wide: true });
+    if (d?.act !== "yes") return;
+    if (await write(auto, "draft-check", { on }, dry.hash, `Draft check ${on ? "on" : "off"} · saved to ${dry.file}`)) redraw();
+  };
 }

@@ -2310,6 +2310,7 @@ mod tests {
             delivery: None,
             shadow: false,
             page: None,
+            check: None,
         };
         let run = hangar_core::model::Run {
             id: "r1".into(),

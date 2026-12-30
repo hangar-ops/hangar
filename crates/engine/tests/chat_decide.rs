@@ -2699,6 +2699,7 @@ async fn earlier_log(h: &H) {
         delivery: None,
         shadow: false,
         page: None,
+        check: None,
     };
     h.e.store().save_draft(d).await.expect("draft");
 }

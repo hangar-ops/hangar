@@ -29,6 +29,7 @@ pub mod contract;
 pub mod contract_tune;
 pub mod decision_table;
 pub mod deffix;
+pub mod draft_check;
 pub mod endings;
 pub mod enums;
 pub mod eval;

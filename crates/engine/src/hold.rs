@@ -1779,6 +1779,7 @@ mod tests {
                 .then(|| hangar_core::model::DeliveryTarget { to: to.iter().map(|s| s.to_string()).collect(), ..Default::default() }),
             shadow: false,
             page: None,
+            check: None,
         };
         assert!(unexpected_recipients(&reg, &draft("reply", "dev@example.org", &["rm@example.org"])).is_empty());
         assert_eq!(
@@ -1851,6 +1852,7 @@ mod target_tests {
             delivery: None,
             shadow: false,
             page: None,
+            check: None,
         }
     }
 

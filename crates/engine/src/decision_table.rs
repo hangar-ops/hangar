@@ -82,6 +82,8 @@ pub enum TableChange {
     Add(Row),
     /// Remove row `index` (0-based), which must still be this row.
     Remove(usize, Row),
+    /// Turn the draft check (`draft_check`) on or off.
+    Check(bool),
 }
 
 /// The exact change, as previewed or written.
@@ -181,6 +183,16 @@ impl Engine {
                     }
                     core::remove_row(t, *i, row).map_err(EngineError::Invalid)
                 }
+                TableChange::Check(on) => {
+                    let entry = on.then_some("draft_check: true");
+                    let edited =
+                        hangar_core::tag_edit::set_top_entry(t, hangar_core::draft_check::KEY, entry, &["decision_table", "permissions"]);
+                    if hangar_core::endings::normalized(&edited) == hangar_core::endings::normalized(t) {
+                        let state = if *on { "on" } else { "off" };
+                        return Err(EngineError::Conflict(format!("the draft check is {state} already: look at the automation again")));
+                    }
+                    Ok(edited)
+                }
             }
         };
         let edited = apply(&original)?;
@@ -198,6 +210,8 @@ impl Engine {
         let what = match &change {
             TableChange::Add(_) => "adding a row to the decision table",
             TableChange::Remove(..) => "removing a row from the decision table",
+            TableChange::Check(true) => "turning the draft check on",
+            TableChange::Check(false) => "turning the draft check off",
         };
         self.edit_definition(
             &path,
@@ -210,16 +224,16 @@ impl Engine {
             what,
         )
         .await?;
-        let (action, row, index) = match &change {
-            TableChange::Add(r) => ("decision_table.added", r, None),
-            TableChange::Remove(i, r) => ("decision_table.removed", r, Some(*i)),
+        let (action, detail) = match &change {
+            TableChange::Add(r) => ("decision_table.added", json!({ "automation": automation_id, "file": rel, "row": r, "index": null })),
+            TableChange::Remove(i, r) => {
+                ("decision_table.removed", json!({ "automation": automation_id, "file": rel, "row": r, "index": i }))
+            }
+            TableChange::Check(on) => {
+                (if *on { "draft_check.on" } else { "draft_check.off" }, json!({ "automation": automation_id, "file": rel }))
+            }
         };
-        let entry = AuditEntry::new(
-            "me",
-            action,
-            format!("automation:{automation_id}"),
-            json!({ "automation": automation_id, "file": rel, "row": row, "index": index }),
-        );
+        let entry = AuditEntry::new("me", action, format!("automation:{automation_id}"), detail);
         let audit_id = entry.id.clone();
         let audit = match self.inner.store.audit(entry).await {
             Ok(()) => Some(audit_id),

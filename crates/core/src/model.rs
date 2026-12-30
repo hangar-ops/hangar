@@ -511,6 +511,10 @@ pub struct Draft {
     /// A page action (#90): where the page goes, what Hangar read of it and what it wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<crate::page::PageWrite>,
+    /// What the draft check found before it reached the owner (`crate::draft_check`), when its automation checks
+    /// drafts and there was something to check it against. Written once, when the draft is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<crate::draft_check::DraftCheck>,
 }
 
 impl Draft {
@@ -913,6 +917,7 @@ mod tests {
             delivery: None,
             shadow: false,
             page: None,
+            check: None,
         };
         assert!(d.clone().without_page_text().page.is_none(), "a draft with no page is as it was");
         d.page = Some(PageWrite {

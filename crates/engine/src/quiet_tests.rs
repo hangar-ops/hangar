@@ -112,6 +112,7 @@ pub(crate) fn draft(id: &str, status: hangar_core::enums::DraftStatus) -> hangar
         delivery: None,
         shadow: false,
         page: None,
+        check: None,
     }
 }
 

@@ -996,6 +996,10 @@ const MIGRATIONS: &[&str] = &[
         held_at      TEXT NOT NULL
     );
     "#,
+    // 62: What the draft check found for a draft before it reached the owner (JSON), when its automation checks drafts.
+    r#"
+    ALTER TABLE drafts ADD COLUMN draft_check TEXT;
+    "#,
 ];
 
 /// Bring the schema up to date. Two processes opening one old home at once: each migration runs in an
