@@ -736,7 +736,7 @@ async fn a_long_code_file_is_read_whole_up_to_the_limit_and_one_file_never_fills
     assert!(
         whole.contains("[cut at 8 KB: the rest follows with from: ")
             && whole
-                .contains(", or full: true for up to 32 KB at a time; or open one of its 40 sections by its key from knowledge_outline]"),
+                .contains(", or full: true for up to 32 KB at a time, or find: the words you look for; or open one of its 40 sections by its key from knowledge_outline]"),
         "{}",
         &whole[whole.len().saturating_sub(300)..]
     );
@@ -921,4 +921,20 @@ async fn a_big_reference_is_searchable_a_sentence_finds_its_best_sections_and_a_
     assert!(!err && full.len() > 11 * 1024 && !full.contains("[cut at"), "{}", full.len());
     let (small, _) = call("knowledge_get", json!({ "pack": "notes", "key": "0/guide.md#Install/On macOS" }));
     assert!(!small.contains("[cut at"), "a small section is whole: {small}");
+
+    // `find` opens a long text just before where the words first appear, letter case aside, with the note outside
+    // the fence; with `from`, the first place after it.
+    let key = "0/big.md#Reference/Deep limits";
+    let (near, err) = call("knowledge_get", json!({ "pack": "notes", "key": key, "find": "MARKER_DEEP_reference" }));
+    assert!(!err && near.contains("marker_deep_reference lives here"), "found near the start: {}", near.len());
+    let (later, _) = call("knowledge_get", json!({ "pack": "notes", "key": key, "find": "x x", "from": 9000 }));
+    let note = &later[later.rfind("```").expect("fenced")..];
+    let shown: usize =
+        note.split("Shown from offset ").nth(1).and_then(|t| t.split(' ').next()).and_then(|n| n.parse().ok()).expect("an offset");
+    assert!((9000 - 512..=9000).contains(&shown) && note.contains("just before the first `x x` there"), "{note}");
+    let (absent, err) = call("knowledge_get", json!({ "pack": "notes", "key": key, "find": "zzqq_absent" }));
+    assert!(!err && absent.contains("`zzqq_absent` does not appear in it; shown from offset 0"), "{}", &absent[absent.len() - 300..]);
+    assert!(absent.contains("marker_deep_reference"), "from the start");
+    // The cut note offers it.
+    assert!(near.contains("or find: the words you look for"), "{}", &near[near.len() - 300..]);
 }
