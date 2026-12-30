@@ -154,7 +154,7 @@
   - Claude Code deferred MCP tools behind `ToolSearch` (eight knowledge tools).
   - The account's claude.ai connectors joined each run after its first call, whatever it was granted. With
     `ENABLE_TOOL_SEARCH=false` all their tools went into every call (about 185,000 tokens a call). Hangar keeps that
-    variable out of every call, even one `pass_env` or an automation's `env` names (`claude::ENV` `kept_out`).
+    variable out of every call, even one `pass_env` or the run's own environment (`ExecRequest::env`) names (`claude::ENV` `kept_out`).
   - With `ENABLE_CLAUDEAI_MCP_SERVERS=false` no connector joined, so the prompt cache was no longer rewritten after
     the first call. Hangar sets it only for a call granted no tool of a server it did not start and with no approver
     (a delivery or pinned fetch leaves its outward tool out of the grants and lets the approver allow it;

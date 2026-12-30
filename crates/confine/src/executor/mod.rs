@@ -48,10 +48,11 @@ use crate::process;
 pub struct ToolEnv {
     /// Set on every call, over a value the owner passes.
     pub always: &'static [(&'static str, &'static str)],
-    /// Set on every call unless the owner passes the variable (`pass_env`) or the automation's `env` sets it, whose
+    /// Set on every call unless the owner passes the variable (`pass_env`) or the run's own environment
+    /// (`ExecRequest::env`) sets it, whose
     /// value is then kept.
     pub unless_passed: &'static [(&'static str, &'static str)],
-    /// Never reach the tool, whoever passes them (`pass_env` or an automation's `env`).
+    /// Never reach the tool, whoever passes them (`pass_env` or the run's own environment).
     pub kept_out: &'static [&'static str],
     /// Set only on a call that cannot use a server Hangar did not start ([`uses_outside_servers`]). Hangar alone
     /// decides these: a value passed or set for one is dropped.

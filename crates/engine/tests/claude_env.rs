@@ -1,7 +1,7 @@
 //! What a started Claude Code finds in its environment (`executor::claude::ENV`, applied by
 //! `executor::call_env`): no auto-memory, a 5-minute prompt cache unless the owner passes another, the account's
 //! connectors off unless the run is granted one of their tools, and never the tool search turned off, whatever
-//! the owner's `pass_env` and an automation's `env` say.
+//! the owner's `pass_env` and the run's own environment (`ExecRequest::env`) say.
 
 mod common;
 
@@ -12,7 +12,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 /// The environment the stand-in was started with, one `NAME=value` a line, for a run with `grants` whose
-/// automation's `env` asks for the tool search off.
+/// own environment (`ExecRequest::env`) asks for the tool search off.
 async fn started_env(grants: Grants) -> String {
     started_env_with(grants, None).await
 }
