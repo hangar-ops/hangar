@@ -128,9 +128,10 @@ pub fn system_prompt(r: &Resolved<'_>, actions: &[OfferedAction<'_>], agent: Opt
         // A folder is listed above only for a `paths` pack's non-GitHub sources: the hint goes with one.
         let folders = agent == Some(Agent::Claude)
             && r.knowledge.iter().any(|k| k.spec.access.paths() && k.spec.sources.iter().any(|src| src.kind() != "github"));
-        if lookup || folders {
-            s.push_str("\n### Looking things up\n");
-        }
+        s.push_str("\n### Looking things up\n");
+        // A pack can say one thing in its code and another in an old plan: a run that read only one answered
+        // either, as it happened (measured 2026-12-30: a migration number the roadmap gets wrong, right 12 times in 20).
+        s.push_str("- When sources disagree (the code and a doc, two docs), say so, with what each says.\n");
         if lookup {
             s.push_str("- In a pack you look up: search with two or three distinctive words (a name from the code, a heading's words), then open the section key the search returned, not its whole file.\n");
         }
@@ -465,9 +466,14 @@ mod tests {
             assert!(s.contains(needle), "missing {needle:?} in:\n{s}");
         }
         // A `paths` pack: Claude Code is told how to search a folder; the lookup line is for `lookup` packs only.
-        assert!(s.contains("### Looking things up\n- In a pack's folders: search with the Grep and Glob tools"), "{s}");
+        assert!(s.contains("### Looking things up\n- When sources disagree"), "every run with knowledge: {s}");
+        assert!(s.contains("with what each says.\n- In a pack's folders: search with the Grep and Glob tools"), "{s}");
         assert!(!s.contains("search with two or three distinctive words"), "{s}");
         assert!(!system_prompt(&r, &actions, Some(Agent::Codex)).contains("Grep and Glob"), "Codex has its own tools");
+        // Every tool is told to say so when sources disagree, with no other hint too.
+        for agent in [Some(Agent::Codex), Some(Agent::Antigravity), None] {
+            assert!(system_prompt(&r, &actions, agent).contains("### Looking things up\n- When sources disagree"), "{agent:?}");
+        }
     }
 
     #[test]
