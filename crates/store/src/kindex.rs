@@ -2,7 +2,8 @@
 //! because it can always be rebuilt from its sources (a schema change drops
 //! it). Packs have a **generation**, bumped when a refresh changed anything;
 //! each node records the generation it was added, changed or removed in, and
-//! keeps its last versions. Search is FTS5 over titles and text.
+//! keeps its last versions. Search is FTS5 over titles, text and the
+//! document's path, test code weighing half (`hangar_core::kindex::rank_weight`).
 //!
 //! A run never opens this file: it gets a snapshot of only the packs its
 //! automation links (`snapshot`), opened read-only.
@@ -18,11 +19,12 @@ use serde::Serialize;
 use crate::{Result, StoreError};
 
 /// 2: remote sources (#15 slice 3a): the approved signature and each source's last fetch.
-const VERSION: i64 = 3;
+/// 3: nodes in file order and each document's splitter. 4: the document's path is searched too.
+const VERSION: i64 = 4;
 /// A node's key, document, title and text.
 pub type NodeText = (String, String, String, String);
 
-/// The version every later one migrates from in place (an older one is rebuilt).
+/// The oldest version migrated in place (an older one is rebuilt).
 const MIGRATES_FROM: i64 = 2;
 /// Hits kept per document in one search.
 pub const HITS_PER_DOC: usize = 3;
@@ -80,20 +82,23 @@ CREATE TABLE kn_history (
     at     TEXT NOT NULL
 );
 CREATE INDEX kn_history_node ON kn_history (node, generation);
-CREATE VIRTUAL TABLE kn_fts USING fts5(title, text, content='kn_nodes', content_rowid='id');
 "#;
+
+/// The full-text index over the nodes: a section's title and text, and its document's path (a search naming
+/// a file, `autoretry.rs const`, finds it). `snippet` reads column 1, the text.
+const FTS: &str = "CREATE VIRTUAL TABLE kn_fts USING fts5(title, text, doc, content='kn_nodes', content_rowid='id');";
 
 /// Keeps the full-text index in step (not in a snapshot: it is rebuilt there).
 const TRIGGERS: &str = r#"
 CREATE TRIGGER kn_ai AFTER INSERT ON kn_nodes BEGIN
-  INSERT INTO kn_fts(rowid, title, text) VALUES (new.id, new.title, new.text);
+  INSERT INTO kn_fts(rowid, title, text, doc) VALUES (new.id, new.title, new.text, new.doc);
 END;
 CREATE TRIGGER kn_ad AFTER DELETE ON kn_nodes BEGIN
-  INSERT INTO kn_fts(kn_fts, rowid, title, text) VALUES ('delete', old.id, old.title, old.text);
+  INSERT INTO kn_fts(kn_fts, rowid, title, text, doc) VALUES ('delete', old.id, old.title, old.text, old.doc);
 END;
-CREATE TRIGGER kn_au AFTER UPDATE OF title, text ON kn_nodes BEGIN
-  INSERT INTO kn_fts(kn_fts, rowid, title, text) VALUES ('delete', old.id, old.title, old.text);
-  INSERT INTO kn_fts(rowid, title, text) VALUES (new.id, new.title, new.text);
+CREATE TRIGGER kn_au AFTER UPDATE OF title, text, doc ON kn_nodes BEGIN
+  INSERT INTO kn_fts(kn_fts, rowid, title, text, doc) VALUES ('delete', old.id, old.title, old.text, old.doc);
+  INSERT INTO kn_fts(rowid, title, text, doc) VALUES (new.id, new.title, new.text, new.doc);
 END;
 "#;
 
@@ -240,30 +245,44 @@ impl KnowledgeIndex {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         conn.pragma_update(None, "query_only", true)?;
         conn.pragma_update(None, "trusted_schema", false)?;
+        weight_fn(&conn)?;
         Ok(KnowledgeIndex { conn: Arc::new(Mutex::new(conn)) })
     }
 
     fn init(mut conn: Connection, triggers: bool) -> Result<KnowledgeIndex> {
         conn.pragma_update(None, "busy_timeout", 5000)?;
+        weight_fn(&conn)?;
         // A deleted row's bytes are overwritten, not left in the free page (#40 Z4-F04).
         conn.pragma_update(None, "secure_delete", true)?;
         let _: std::result::Result<String, _> = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0));
         let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
         if version(&conn)? != VERSION {
             // Immediate, and the version read again inside: two processes on an old index, one migrates and
-            // the other waits and finds it done. A newer index is refused, never dropped (it holds the
+            // the other waits and finds it done, as long as rebuilding the full-text index can take (measured
+            // 0.8 s for 20,000 sections), not the usual 5 s. A newer index is refused, never dropped (it holds the
             // owner's approvals of remote sources).
+            conn.pragma_update(None, "busy_timeout", 120_000)?;
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let v = version(&tx)?;
             if v > VERSION {
                 return Err(StoreError::Newer { what: "the knowledge index", found: v, known: VERSION });
             }
-            if v == MIGRATES_FROM {
-                // #15 slice 5: nodes in file order, and which splitter split each
-                // document. Migrated in place: a rebuild would drop the owner's
-                // approvals of remote sources.
-                tx.execute_batch("ALTER TABLE kn_nodes ADD COLUMN ord INTEGER NOT NULL DEFAULT 0;")?;
-                tx.execute_batch("ALTER TABLE kn_docs ADD COLUMN split INTEGER NOT NULL DEFAULT 1;")?;
+            if (MIGRATES_FROM..VERSION).contains(&v) {
+                // Migrated in place: a rebuild would drop the owner's approvals of remote sources.
+                if v < 3 {
+                    // #15 slice 5: nodes in file order, and which splitter split each document.
+                    tx.execute_batch("ALTER TABLE kn_nodes ADD COLUMN ord INTEGER NOT NULL DEFAULT 0;")?;
+                    tx.execute_batch("ALTER TABLE kn_docs ADD COLUMN split INTEGER NOT NULL DEFAULT 1;")?;
+                }
+                // 4: the full-text index gains the document's path, built again from the nodes.
+                tx.execute_batch(
+                    "DROP TRIGGER IF EXISTS kn_ai; DROP TRIGGER IF EXISTS kn_ad; DROP TRIGGER IF EXISTS kn_au; DROP TABLE kn_fts;",
+                )?;
+                tx.execute_batch(FTS)?;
+                if triggers {
+                    tx.execute_batch(TRIGGERS)?;
+                }
+                tx.execute("INSERT INTO kn_fts(kn_fts) VALUES ('rebuild')", [])?;
                 tx.pragma_update(None, "user_version", VERSION)?;
             } else if v != VERSION {
                 // Rebuildable: an older schema is dropped and the packs reindexed.
@@ -271,12 +290,14 @@ impl KnowledgeIndex {
                     tx.execute_batch(&format!("DROP TABLE IF EXISTS {t};"))?;
                 }
                 tx.execute_batch(SCHEMA)?;
+                tx.execute_batch(FTS)?;
                 if triggers {
                     tx.execute_batch(TRIGGERS)?;
                 }
                 tx.pragma_update(None, "user_version", VERSION)?;
             }
             tx.commit()?;
+            conn.pragma_update(None, "busy_timeout", 5000)?;
         }
         Ok(KnowledgeIndex { conn: Arc::new(Mutex::new(conn)) })
     }
@@ -505,25 +526,26 @@ impl KnowledgeIndex {
             // The packs are filtered, and at most a few hits kept per document
             // (#15 slice 5), before the limit: neither another pack's hits nor
             // one file's functions crowd the rest out. Picked first (a window
-            // cannot sit beside `snippet`), then read with their snippets.
+            // cannot sit beside `snippet`), then read with their snippets. Ranked by
+            // `RANK`: test code after the code it tests.
             let packs = serde_json::to_string(packs).unwrap_or_else(|_| "[]".into());
             let ids: Vec<i64> = {
-                let mut q = c.prepare(
+                let mut q = c.prepare(&format!(
                     "SELECT id FROM (
-                       SELECT n.id AS id, rank AS r, ROW_NUMBER() OVER (PARTITION BY n.pack, n.doc ORDER BY rank) AS nth
+                       SELECT n.id AS id, {RANK} AS r, ROW_NUMBER() OVER (PARTITION BY n.pack, n.doc ORDER BY {RANK}) AS nth
                        FROM kn_fts JOIN kn_nodes n ON n.id = kn_fts.rowid
                        WHERE kn_fts MATCH ?1 AND n.deleted_gen IS NULL
                          AND (?3 = '[]' OR n.pack IN (SELECT value FROM json_each(?3)))
-                     ) WHERE nth <= ?4 ORDER BY r LIMIT ?2",
-                )?;
+                     ) WHERE nth <= ?4 ORDER BY r LIMIT ?2"
+                ))?;
                 q.query_map(params![query, limit as i64, packs, HITS_PER_DOC as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
             };
-            let mut q = c.prepare(
+            let mut q = c.prepare(&format!(
                 "SELECT n.pack, n.key, n.title, snippet(kn_fts, 1, '', '', ' … ', 16), n.changed_gen
                  FROM kn_fts JOIN kn_nodes n ON n.id = kn_fts.rowid
                  WHERE kn_fts MATCH ?1 AND n.id IN (SELECT value FROM json_each(?2))
-                 ORDER BY rank",
-            )?;
+                 ORDER BY {RANK}"
+            ))?;
             let rows = q.query_map(params![query, serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into())], |r| {
                 Ok(Hit { pack: r.get(0)?, key: r.get(1)?, title: r.get(2)?, snippet: r.get(3)?, generation: r.get(4)? })
             })?;
@@ -531,8 +553,8 @@ impl KnowledgeIndex {
         })
     }
 
-    /// Live nodes of `pack` whose text matches `query` (from
-    /// `hangar_core::kindex::fts_query`), best first, at most `cap`: the
+    /// Live nodes of `pack` whose title or text (not path) matches `query`
+    /// (from `hangar_core::kindex::fts_query`), best first, at most `cap`: the
     /// candidates an entity's mentions are confirmed from (#15 slice 6).
     /// `(key, doc, title, text)`.
     pub fn mention_candidates(&self, pack: &str, query: &str, cap: usize) -> Result<Vec<NodeText>> {
@@ -541,6 +563,7 @@ impl KnowledgeIndex {
                 "SELECT n.key, n.doc, n.title, n.text FROM kn_fts JOIN kn_nodes n ON n.id = kn_fts.rowid
                  WHERE kn_fts MATCH ?1 AND n.pack = ?2 AND n.deleted_gen IS NULL ORDER BY rank LIMIT ?3",
             )?;
+            let query = hangar_core::kindex::in_text(query);
             let rows = q.query_map(params![query, pack, cap as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
@@ -676,6 +699,7 @@ impl KnowledgeIndex {
         }
         let out = Connection::open(dest)?;
         out.execute_batch(SCHEMA)?;
+        out.execute_batch(FTS)?;
         out.pragma_update(None, "user_version", VERSION)?;
         drop(out);
         self.with(|c| {
@@ -698,6 +722,20 @@ impl KnowledgeIndex {
             Ok(res?)
         })
     }
+}
+
+/// A search hit's order, best first: its full-text rank (lower is better) times its node's weight, so a node
+/// weighing less comes later.
+const RANK: &str = "(rank * kn_weight(n.doc, n.title))";
+
+/// `kn_weight(doc, title)`: `hangar_core::kindex::rank_weight`, for `RANK`.
+fn weight_fn(c: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    c.create_scalar_function("kn_weight", 2, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+        // Read in place: called for every row a search matches.
+        let text = |i| ctx.get_raw(i).as_str().map_err(|e| rusqlite::Error::UserFunctionError(e.into()));
+        Ok(hangar_core::kindex::rank_weight(text(0)?, text(1)?))
+    })
 }
 
 fn upsert_doc(tx: &rusqlite::Transaction<'_>, pack: &str, key: &str, s: &DocStat) -> rusqlite::Result<()> {
@@ -775,6 +813,101 @@ mod tests {
         let hits = ix.search("\"scheduler\"", &["quiet".to_string()], 1).expect("search");
         assert_eq!(hits.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(), ["0/q.md#Notes"]);
         assert_eq!(ix.search("\"scheduler\"", &[], 50).expect("all").len(), 41, "no packs: all of them");
+    }
+
+    #[test]
+    fn a_search_finds_a_file_by_its_path_and_puts_test_code_after_the_code() {
+        let ix = KnowledgeIndex::in_memory().expect("index");
+        // The tests say "retry" a little more often than the code: by word counts alone they would come first.
+        let tests = "# Retry\nretry and retry once more before it waits\n";
+        let mut docs = vec![
+            text("0/crates/engine/src/autoretry.rs", "# Limits\nwaits five minutes before the first retry\n"),
+            text("0/crates/engine/tests/autoretry.rs", tests),
+            text("0/crates/engine/src/quiet_tests.rs", tests),
+        ];
+        docs.extend((0..20).map(|i| text(&format!("0/other/d{i}.md"), "# Notes\nnothing about it here\n")));
+        ix.apply("p", 1, &docs).expect("apply");
+        let unweighted: Vec<String> = ix
+            .with(|c| {
+                let mut q = c.prepare(
+                    "SELECT n.key FROM kn_fts JOIN kn_nodes n ON n.id = kn_fts.rowid WHERE kn_fts MATCH '\"retry\"' ORDER BY rank",
+                )?;
+                Ok(q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+            })
+            .expect("by rank");
+        assert!(unweighted[0].contains("tests"), "by word counts alone a test comes first: {unweighted:?}");
+        let keys = |q: &str| ix.search(q, &[], 10).expect("search").into_iter().map(|h| h.key).collect::<Vec<_>>();
+        // The path names it, not the text: still found.
+        let found = keys(&hangar_core::kindex::fts_query("autoretry.rs Limits").expect("q"));
+        assert!(found.contains(&"0/crates/engine/src/autoretry.rs#Limits".to_string()), "{found:?}");
+        assert!(found.iter().all(|k| k.starts_with("0/crates/engine/src/autoretry.rs")), "only that file: {found:?}");
+        // The tests say "retry" more often, and still come after the code.
+        let ranked = keys("\"retry\"");
+        assert_eq!(ranked[0], "0/crates/engine/src/autoretry.rs#Limits", "{ranked:?}");
+        assert!(ranked[1..].iter().all(|k| k.contains("/tests/") || k.contains("quiet_tests")), "{ranked:?}");
+        assert!(
+            ranked.iter().any(|k| k.contains("/tests/")) && ranked.iter().any(|k| k.contains("quiet_tests")),
+            "found, after: {ranked:?}"
+        );
+        // A mention is looked for in the text, never the path.
+        assert!(ix.mention_candidates("p", "\"autoretry\"", 10).expect("mentions").is_empty());
+        let read_only = {
+            let t = tempfile::tempdir().expect("tempdir");
+            let dest = t.path().join("snap.db");
+            ix.snapshot(&dest, &["p".into()]).expect("snapshot");
+            let ro = KnowledgeIndex::open_read_only(&dest).expect("ro");
+            ro.search("\"retry\"", &[], 10).expect("search").into_iter().map(|h| h.key).collect::<Vec<_>>()
+        };
+        assert_eq!(read_only, ranked, "a run's snapshot ranks the same");
+    }
+
+    /// The full-text index of versions 2 and 3: titles and text only.
+    const OLD_FTS: &str = "DROP TRIGGER kn_ai; DROP TRIGGER kn_ad; DROP TRIGGER kn_au; DROP TABLE kn_fts;
+        CREATE VIRTUAL TABLE kn_fts USING fts5(title, text, content='kn_nodes', content_rowid='id');
+        CREATE TRIGGER kn_ai AFTER INSERT ON kn_nodes BEGIN
+          INSERT INTO kn_fts(rowid, title, text) VALUES (new.id, new.title, new.text);
+        END;
+        CREATE TRIGGER kn_ad AFTER DELETE ON kn_nodes BEGIN
+          INSERT INTO kn_fts(kn_fts, rowid, title, text) VALUES ('delete', old.id, old.title, old.text);
+        END;
+        CREATE TRIGGER kn_au AFTER UPDATE OF title, text ON kn_nodes BEGIN
+          INSERT INTO kn_fts(kn_fts, rowid, title, text) VALUES ('delete', old.id, old.title, old.text);
+          INSERT INTO kn_fts(rowid, title, text) VALUES (new.id, new.title, new.text);
+        END;
+        INSERT INTO kn_fts(kn_fts) VALUES ('rebuild');";
+
+    #[test]
+    fn a_version_3_index_gains_paths_in_place_and_keeps_its_approvals_and_triggers() {
+        let t = tempfile::tempdir().expect("tempdir");
+        let path = t.path().join("state/knowledge.db");
+        let ix = KnowledgeIndex::open(&path).expect("index");
+        ix.set_pack(&PackIndex { pack: "p".into(), generation: 1, approved: Some("r".into()), ..Default::default() }).expect("pack");
+        ix.apply("p", 1, &[text("0/docs/autoretry.md", "# Limits\nfive minutes\n")]).expect("apply");
+        drop(ix);
+        // Version 3's full-text index: titles and text only.
+        let c = Connection::open(&path).expect("open");
+        c.execute_batch(OLD_FTS).expect("version 3");
+        c.pragma_update(None, "user_version", 3).expect("version");
+        drop(c);
+        let ix = KnowledgeIndex::open(&path).expect("migrated");
+        assert_eq!(ix.pack("p").expect("pack").and_then(|p| p.approved).as_deref(), Some("r"), "approvals kept");
+        let keys = |q: &str| {
+            let mut k = ix.search(q, &[], 10).expect("search").into_iter().map(|h| h.key).collect::<Vec<_>>();
+            k.sort();
+            k
+        };
+        assert_eq!(keys("\"autoretry\" \"five\""), ["0/docs/autoretry.md#Limits"], "the path is searched");
+        // The triggers keep the new index in step: a change, a new file and a removal.
+        ix.apply("p", 2, &[text("0/docs/autoretry.md", "# Limits\nten minutes\n"), text("0/docs/backoff.md", "# Wait\nten\n")])
+            .expect("change");
+        assert_eq!(keys("\"autoretry\" \"ten\""), ["0/docs/autoretry.md#Limits"]);
+        assert!(keys("\"autoretry\" \"five\"").is_empty(), "the old text is gone");
+        assert_eq!(keys("\"backoff\""), ["0/docs/backoff.md", "0/docs/backoff.md#Wait"], "a new file, by its path");
+        ix.apply("p", 3, &[DocChange::Removed { key: "0/docs/backoff.md".into() }]).expect("remove");
+        assert!(keys("\"backoff\"").is_empty());
+        drop(ix);
+        let v: i64 = Connection::open(&path).expect("open").query_row("PRAGMA user_version", [], |r| r.get(0)).expect("v");
+        assert_eq!(v, VERSION);
     }
 
     #[test]
@@ -892,13 +1025,14 @@ mod tests {
     }
 
     #[test]
-    fn two_processes_opening_a_version_2_index_at_once_both_get_it_migrated() {
+    fn two_processes_opening_a_version_2_index_at_once_both_get_it_migrated_to_the_latest() {
         let t = tempfile::tempdir().expect("tempdir");
         for round in 0..20 {
             let path = t.path().join(format!("k{round}.db"));
             drop(KnowledgeIndex::open(&path).expect("index"));
             let c = Connection::open(&path).expect("open");
             c.execute_batch("ALTER TABLE kn_nodes DROP COLUMN ord; ALTER TABLE kn_docs DROP COLUMN split;").expect("older schema");
+            c.execute_batch(OLD_FTS).expect("older full-text index");
             c.pragma_update(None, "user_version", MIGRATES_FROM).expect("version");
             drop(c);
             let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
@@ -914,6 +1048,8 @@ mod tests {
             for o in opens {
                 assert_eq!(o.join().expect("thread"), Ok(()), "round {round}");
             }
+            let c = Connection::open(&path).expect("open");
+            c.prepare("SELECT doc FROM kn_fts WHERE kn_fts MATCH 'doc : x'").expect("the path is indexed");
         }
     }
 }

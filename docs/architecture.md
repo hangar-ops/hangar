@@ -369,7 +369,7 @@ Slice 6 adds the facet `lifecycle.stale_after_days`. Its only evidence is `remin
 
 ## The knowledge index
 
-`hangar_engine::kindex` indexes `git` and `dir` packs into `state/knowledge.db` (`hangar_store::KnowledgeIndex`). The database is separate from `hangar.db` because it can be rebuilt; a schema change drops it, except a migration written in place (version 2 to 3), which keeps the owner's approvals of remote sources.
+`hangar_engine::kindex` indexes `git` and `dir` packs into `state/knowledge.db` (`hangar_store::KnowledgeIndex`). The database is separate from `hangar.db` because it can be rebuilt; a schema change drops it, except a migration written in place (versions 2 and 3 to 4), which keeps the owner's approvals of remote sources.
 
 **The walk:**
 - It uses `symlink_metadata` only, reads regular files, and skips what `confinement::denials` covers and files named like secrets (`core::kindex::secret_name`, a broad name rule shared with the remote walkers).
@@ -381,13 +381,14 @@ Slice 6 adds the facet `lifecycle.stale_after_days`. Its only evidence is `remin
 - `hangar_core::ksplit::code_sections` splits Rust, Python, Go and JS/TS files at column-0 declarations, losslessly (#15 slice 5). `hangar_core::kindex::nodes` picks the splitter from the file's path.
 - **Node order:** each node keeps its place in the file (`kn_nodes.ord`).
 - **Split version:** each document records the splitter version (`kn_docs.split`). A local file split by an older version is split again as `DocChange::Resplit`, which writes no history and no changed generation, for at most `MAX_RESPLIT` files per refresh.
-- **Migrations:** schema version 3 migrates in place from 2, in an immediate transaction that reads the version again (two processes opening one old index: one migrates, the other finds it done). Only older versions are dropped; a newer one is refused with a message to install the newer Hangar, never dropped.
+- **Migrations:** schema version 4 migrates in place from 2 and 3 (4 rebuilds the full-text index from the nodes, with the document's path as a third column), in an immediate transaction that reads the version again (two processes opening one old index: one migrates, the other finds it done). Only older versions are dropped; a newer one is refused with a message to install the newer Hangar, never dropped.
 - Changes are written 200 files per transaction at the next generation. Removals are tombstoned only after the full walk.
 - The pack row records the generation, the skipped files and any refusal.
 
 **Lookup:**
 - At run start, `prepare_lookup` copies only the automation's `lookup` and `both` packs into `state/tools/<run>/knowledge.db` and writes a spec.
 - The AI tool starts `hangar knowledge-mcp <spec>`, which opens that snapshot read-only and answers `knowledge_search`, `knowledge_get`, `knowledge_outline`, `knowledge_changed_since`, `knowledge_derived`, `knowledge_links`, `knowledge_entity` and `knowledge_entities`, fencing every answer as data.
+- **Search ranking:** FTS5 over a node's title, text and document path, ordered by its rank times `hangar_core::kindex::rank_weight` (registered as `kn_weight` on every connection that searches, a run's read-only snapshot included): test code weighs half, so it ranks lower than the code and docs it tests (Markdown and web pages never count as tests). Link and mention candidates match titles and text only (`core::kindex::in_text`): a path holding the file's name is no link to it.
 - `knowledge_links` (`hangar_engine::klinks`, the parsing in `hangar_core::klinks`) computes a key's links when asked. Nothing about links is stored.
   - **Links to:** read from the key's own text.
   - **Linked from:** a full-text prefilter on the document's file name finds at most 200 candidate sections, which are parsed and kept only when a link resolves to the key.

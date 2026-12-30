@@ -383,6 +383,67 @@ pub fn fts_query(q: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" "))
 }
 
+/// `query` (from [`fts_query`] or [`fts_query_any`], or several joined with `OR`) matched against a section's
+/// title and text only, not its document's path: for a search after what a text says (a link to a file, a
+/// mention of a name), where every path that happens to hold the words would crowd the candidates out.
+pub fn in_text(query: &str) -> String {
+    format!("{{title text}} : ({query})")
+}
+
+/// How much a search hit counts, times its full-text rank: 1 for most, [`TEST_WEIGHT`] for test code. Tests
+/// repeat the names they test, so by word counts alone they outrank the code and the docs a lookup is after
+/// (measured 2026-12-30 on 198 searches from real lookup runs: the file holding the answer came back for 162 of
+/// them instead of 155). They are still found; they come after.
+pub fn rank_weight(doc_key: &str, title: &str) -> f64 {
+    if is_test(doc_key, title) { TEST_WEIGHT } else { 1.0 }
+}
+
+/// The weight of a test's hit (see [`rank_weight`]).
+pub const TEST_WEIGHT: f64 = 0.5;
+
+/// Whether a node is test code, by the conventions of the languages Hangar splits. Only code and data files
+/// count: a Markdown page (a test plan, a guide under `docs/tests/`) and a web page are never tests.
+/// - A folder named `tests`, `test`, `__tests__` or `testdata`. Not `spec`: projects keep specifications there.
+/// - A file named `test.*`, `tests.*`, `conftest.*`, `test_*.*`, `*_test.*`, `*_tests.*`, `*_spec.*`,
+///   `*-test.*`, `*-tests.*`, `*.test.*`, `*.spec.*` or `*.e2e.*` (a name with no extension, such as a
+///   Notion page's id, is no file name).
+/// - A class file named `*Test`, `*Tests` or `Test*` (Java, Kotlin, Scala, Groovy, C#, PHP, Swift), `*IT`
+///   (Java), or `*Spec` (Kotlin, Scala, Groovy; not Java, where `JobSpec` is ordinary code).
+/// - A Rust test module in a `.rs` file (`mod tests`, `pub(crate) mod link_tests`).
+pub fn is_test(doc_key: &str, title: &str) -> bool {
+    if is_markdown(doc_key) || doc_key.contains("://") {
+        return false;
+    }
+    let mut parts = doc_key.split('/');
+    let file = parts.next_back().unwrap_or_default();
+    if parts.any(|d| ["tests", "test", "__tests__", "testdata"].contains(&d.to_ascii_lowercase().as_str())) {
+        return true;
+    }
+    let (base, ext) = file.rsplit_once('.').unwrap_or((file, ""));
+    if ext.is_empty() {
+        return false;
+    }
+    let named = base.split('.').enumerate().any(|(i, part)| {
+        let p = part.to_ascii_lowercase();
+        ["test", "tests", "conftest"].contains(&p.as_str())
+            || (i > 0 && ["spec", "e2e"].contains(&p.as_str()))
+            || p.starts_with("test_")
+            || ["_test", "_tests", "_spec", "-test", "-tests"].iter().any(|s| p.ends_with(s))
+    });
+    let class = |exts: &[&str], suffixes: &[&str]| exts.contains(&ext) && suffixes.iter().any(|s| base.ends_with(s));
+    let classes = ["java", "kt", "scala", "groovy", "cs", "php", "swift"];
+    let class_named = class(&classes, &["Test", "Tests"])
+        || class(&["java"], &["IT"])
+        || class(&["kt", "scala", "groovy"], &["Spec"])
+        || (classes.contains(&ext) && base.strip_prefix("Test").and_then(|r| r.chars().next()).is_some_and(char::is_uppercase));
+    // A declaration's first line: `mod tests`, `pub(crate) mod link_tests;`, `mod tests { // unit`.
+    let module = (ext == "rs")
+        .then(|| title.split_once("mod ").filter(|(vis, _)| vis.is_empty() || vis.trim_start().starts_with("pub")))
+        .flatten()
+        .and_then(|(_, rest)| rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next());
+    named || class_named || module.is_some_and(|m| m == "tests" || m == "test" || m.ends_with("_tests"))
+}
+
 /// Words a question is made of rather than about: left out of [`fts_query_any`], where they would match nearly
 /// every section.
 const COMMON_WORDS: &[&str] = &[
@@ -1231,6 +1292,75 @@ mod tests {
         assert!(fts_query_any(&long).is_some_and(|q| q.ends_with("\"rollback\"")), "the word it is about survives the cap");
         assert_eq!(fts_query_any("one"), None, "one word is the same search");
         assert_eq!(fts_query_any(" ** "), None);
+    }
+
+    #[test]
+    fn test_code_counts_half_in_a_search_and_nothing_else_does() {
+        for (doc, title) in [
+            ("0/crates/engine/tests/knowledge.rs", "async fn a_search()"),
+            ("0/src/test/java/org/x/FooTest.java", "class FooTest"),
+            ("0/web/__tests__/app.js", "app.js"),
+            ("0/pkg/testdata/in.txt", "in.txt"),
+            ("0/pkg/run_test.go", "func TestRun"),
+            ("0/crates/engine/src/quiet_tests.rs", "quiet_tests.rs"),
+            ("0/lib/test_cli.py", "def test_cli"),
+            ("0/lib/conftest.py", "conftest.py"),
+            ("0/lib/tests.py", "tests.py"),
+            ("0/ui/items.test.js", "items.test.js"),
+            ("0/ui/items.spec.ts", "items.spec.ts"),
+            ("0/app/src/main/FooTests.kt", "FooTests.kt"),
+            ("0/crates/store/src/kindex.rs", "mod tests"),
+            ("0/crates/engine/src/lib.rs", "mod tests;"),
+            ("0/crates/confine/src/links.rs", "mod link_tests"),
+            ("0/TESTS/a.rs", "a"),
+            ("0/src/test.rs", "test.rs"),
+            ("0/web/items-test.js", "items-test.js"),
+            ("0/web/login.e2e.ts", "login.e2e.ts"),
+            ("0/web/x.foo_test.go", "func TestX"),
+            ("0/src/main/FooIT.java", "class FooIT"),
+            ("0/src/main/TestFoo.java", "class TestFoo"),
+            ("0/src/main/FooSpec.kt", "class FooSpec"),
+            ("0/spec/models/user_spec.rb", "user_spec.rb"),
+            ("0/src/UserTests.cs", "class UserTests"),
+            ("0/src/UserTest.php", "class UserTest"),
+            ("0/Sources/AppTests.swift", "final class AppTests"),
+            ("0/crates/engine/src/lib.rs", "mod tests { // unit"),
+            ("0/crates/engine/src/lib.rs", "pub mod tests"),
+            ("0/crates/engine/src/lib.rs", "pub(crate) mod link_tests;"),
+        ] {
+            assert!(is_test(doc, title), "{doc} {title}");
+            assert_eq!(rank_weight(doc, title), TEST_WEIGHT);
+        }
+        for (doc, title) in [
+            ("0/crates/core/src/spec/automation.rs", "pub struct LifecycleSpec"),
+            ("0/crates/engine/src/autoretry.rs", "impl Engine"),
+            ("0/docs/testing.md", "Testing/How to run the tests"),
+            ("0/src/contest.rs", "mod contest"),
+            ("0/src/attest.py", "def attest"),
+            ("0/src/Latest.java", "class Latest"),
+            ("0/src/Test.md", "Test"),
+            ("0/src/protest_tests_notes/a.md", "a"),
+            ("0/crates/engine/src/lib.rs", "mod testing"),
+            ("0/docs/a.md", "mod tests in prose"),
+            ("0/docs/tests/guide.md", "Guide"),
+            ("0/qa/test_plan.md", "Test plan"),
+            ("0/TESTS/a.md", "a"),
+            ("2/https://docs.python.org/3/library/test.html", "test"),
+            ("0/src/spec.rs", "spec.rs"),
+            ("0/src/Testing.java", "class Testing"),
+            ("0/src/Tester.kt", "class Tester"),
+            ("0/src/lib.rs", "fn mod tests"),
+            ("0/src/lib.rs", "pub fn tests"),
+            ("0/src/main/JobSpec.java", "class JobSpec"),
+            ("1/1a2b3c_test", "mod tests"),
+            ("2/abc-test", "Notes"),
+            ("0/bin/test_all", "test_all"),
+            ("0/src/notes.py", "mod tests"),
+        ] {
+            assert!(!is_test(doc, title), "{doc} {title}");
+            assert_eq!(rank_weight(doc, title), 1.0);
+        }
+        assert_eq!(in_text("\"a\" OR \"b\""), "{title text} : (\"a\" OR \"b\")");
     }
 
     #[test]

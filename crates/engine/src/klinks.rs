@@ -136,12 +136,14 @@ pub fn links_of(ix: &KnowledgeIndex, pack: &str, key: &str, prefixes: &[String])
             }
         }
     }
-    // The file name as written, or percent-encoded as links often spell it.
+    // The file name as written, or percent-encoded as links often spell it, in a section's text: not in a
+    // path, where every file of the same name or extension would crowd the linking sections out.
     let encoded = encode(file);
     let query = match (hangar_core::kindex::fts_query(file), hangar_core::kindex::fts_query(&encoded)) {
         (Some(a), Some(b)) if a != b => Some(format!("({a}) OR ({b})")),
         (a, b) => a.or(b),
-    };
+    }
+    .map(|q| hangar_core::kindex::in_text(&q));
     if let Some(q) = query {
         let hits = ix.search(&q, &[pack.to_string()], CANDIDATES)?;
         at_least = hits.len() >= CANDIDATES;

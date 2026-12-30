@@ -875,7 +875,7 @@ Hangar indexes `git` and `dir` sources as documents and their sections: one sect
 
 **How runs reach a pack (`access`):**
 - `paths`, the default: runs get its folders read-only, as before.
-- `lookup`: runs get only Hangar's knowledge tools, and no folder grant: `knowledge_search`, `knowledge_get` (a document or section, 8 KB at a time, or 32 KB with `full: true`, going on with `from`), `knowledge_outline`, `knowledge_changed_since`, `knowledge_links`, `knowledge_entity` and `knowledge_entities`. A follow-up asks for only what changed since the generation it saw.
+- `lookup`: runs get only Hangar's knowledge tools, and no folder grant: `knowledge_search` (words in a section's title, its text or its document's path, a web page's address; test code, such as a `tests` folder, a `*_test.*` file or a Rust `mod tests`, ranks lower than the code it tests), `knowledge_get` (a document or section, 8 KB at a time, or 32 KB with `full: true`, going on with `from`), `knowledge_outline`, `knowledge_changed_since`, `knowledge_links`, `knowledge_entity` and `knowledge_entities`. A follow-up asks for only what changed since the generation it saw.
 - `both`: the folders and the tools.
 
 **Links between documents (`knowledge_links`):**

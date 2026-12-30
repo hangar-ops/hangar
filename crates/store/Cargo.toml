@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 chrono.workspace = true
 hangar-core.workspace = true
-rusqlite = { workspace = true, features = ["chrono", "serde_json"] }
+rusqlite = { workspace = true, features = ["chrono", "functions", "serde_json"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
