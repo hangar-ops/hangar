@@ -1,7 +1,7 @@
 import {
   view, layout, top, html, v, row, tabs, dhead, head, card, btn, empty, alert, skelRows, skelDetail, tbl, code, pill, lnk, meta, label,
   runRing, runPill, closurePill, pri, own, itemStatus, fold, toasts, checkRing, grid, kv, dialog, dialogActions, field, input, check,
-  diff,
+  diff, select, chip,
 } from "../mock.js";
 import { RUNS } from "../data.js";
 import { questionBlock } from "../question.js";
@@ -193,9 +193,29 @@ const precedentsCard = (state = "some") => {
   const shown = state === "gone" ? PRECEDENTS.slice(0, 2) : PRECEDENTS;
   return card({ icon: "clock", title: "Your earlier decisions it was given", tag: none ? "" : PRECEDENTS.length,
     body: none ? html`<div class="empty-line">None was close enough: no earlier decision of yours on a case like this one.</div>`
-      : tbl(["When", "You", "On", "Your words"], shown.map(([w, d, on, why]) => [w, d, lnk(on, "#"), html`<span class="muted">“${why}”</span>`])),
+      : tbl(["When", "You", "On", "Your words", ""], shown.map(([w, d, on, why], i) => [w, d, lnk(on, "#"), html`<span class="muted">“${why}”</span>`, i === 1 && state === "ruled" ? html`<span class="muted">a rule since today</span>` : btn("Make it a rule…", { cls: "sm", icon: "check" })])),
     note: html`Your decisions on the most similar earlier cases of this automation, with your own words, were in its prompt as data: it is told to follow them where this case is alike and to say so where it is not.${state === "gone" ? html` 1 of them is no longer kept (deleted or reopened since); the prompt it was given still shows it.` : ""}` });
 };
+
+// Make it a rule: one of your decisions becomes a row of the automation's decision table, with what you choose.
+function ruleDialog({ outcome = "hold" } = {}) {
+  const body = html`<div class="snz">
+    ${field("Then", select([["hold", "Hold a draft like this for me, even if it could go on its own"], ["never", "Never propose a draft like this"], ["tell", "Tell the run, as a rule it must follow"]], outcome, { name: "outcome" }))}
+    ${field("When the case is about", html`<div class="chipset">${check("vote", true, { name: "about" })}${check("lumen", true, { name: "about" })}${check("rc1", false, { name: "about" })}${check("checksums", false, { name: "about" })}</div>`, { help: "Every word you tick must be in the case: its title, inputs, event or case. The words are the decision's; tick only those every case like it has." })}
+    ${field("Draft", select([["list-reply", "list-reply (the draft you rejected)"], ["", "any draft"]], "list-reply", { name: "action" }), { help: "Tell the run applies to the whole run, not one draft." })}
+    ${field("Your words", input("Never vote +1 before the checksums are verified against the KEYS file.", { name: "words" }), { help: "What a held or refused draft says, and what the run is told. From your rejection; edit freely." })}
+    <div>Hangar adds these lines to <span class="mono">automations/pr-review/automation.yaml</span>:</div>
+    ${diff([["+", "decision_table:"], ["+", "  - about: [vote, lumen]"], ["+", "    action: list-reply"], ["+", "    outcome: hold"], ["+", "    words: \"Never vote +1 before the checksums are verified against the KEYS file.\""]])}
+    <div class="snz-note">A row only restricts what the automation does; it never lets anything go on its own. Remove it on the automation's page.</div></div>`;
+  dialog("Make this decision a rule", body, dialogActions("Add the row", { icon: "check" }), { icon: "check" });
+}
+// The rows of the decision table a run was held to, as they were when it started.
+const tableCard = () => card({ icon: "check", title: "Your decision table, applied", tag: 2,
+  body: tbl(["Then", "When the case is about", "Your words"], [
+    [pill("holds it for you", "warn"), html`${chip("vote")}${chip("lumen")}`, html`“Never vote +1 before the checksums are verified against the KEYS file.”`],
+    [pill("tells the run", "info"), html`${chip("tarball")}`, html`“Count the files in the source tarball against the signed list.”`],
+  ]),
+  note: html`Rows of ${lnk("pr-review's decision table", "#")} whose words are all in this case. The run was told them as rules; its reply on the list was held for you by the first.` });
 
 function runDetail(r, opts = {}) {
   const { transcript = "", prompt = false, released = false, stop = "", lookups = false, overSoft = false, verifyBlocked = false } = opts;
@@ -243,6 +263,8 @@ function runDetail(r, opts = {}) {
     ${r.id === "r2" ? card({ icon: "alert", title: "Findings", tag: 2, body: tbl(["Severity", "Finding", "Detail"], [[pill("issue", "warn"), "Positional LegacyPlugin calls pass the check", "deprecated_args only inspects keyword arguments"], [pill("note"), "Three system tests still use legacy plugins", "tests/system/providers/… (listed in the reply)"]]) }) : ""}
     ${active ? "" : card({ icon: "todo", title: "Action items", tag: items.length || "", body: items.length ? tbl(["Priority", "Item", "Owner", "Status"], items) : html`<div class="empty-line">No action items.</div>`, note: r.closure === "open" ? "The run closes when its required items are done; recommended or optional items left open close it “with open items”." : "" })}
     ${r.id === "r2" ? card({ icon: "terminal", title: "Tools Hangar ran", tag: 3, body: tbl(["Command", "Ran", "Result", ["When", "nw"]], [[html`<span class="mono">gh_pr_view</span>`, html`<span class="mono">gh pr view 4711 --repo example/lumen</span>`, pill("exit 0 · 3.1 KB", "ok"), "14:02"], [html`<span class="mono">gh_run_log</span>`, html`<span class="mono">gh run view 1189 --repo example/lumen --log</span>`, pill("exit 1", "bad"), "14:03"], [html`<span class="mono">gh_pr_view</span>`, html`<span class="muted">refused: repo must match ^example/[a-z-]+$</span>`, pill("refused", "warn"), "14:04"]]), note: "Hangar ran these for the run, outside its sandbox, with the program's own credentials; the run only saw the output." }) : ""}
+    ${opts.table ? tableCard() : ""}
+    ${opts.table ? card({ icon: "send", title: "Drafts", tag: 2, body: tbl(["Draft", "Action", "Status", "Outcome"], [[lnk("Re: [VOTE] Release Lumen 3.2.0rc1", "#"), "list-reply", pill("pending", "warn"), html`<span class="muted">held by your decision table</span>`], [html`<span class="muted">Re: [VOTE] Release Lumen 3.2.0rc1 (licence)</span>`, "review-comment", pill("refused", "bad"), html`<span class="muted">never proposed: “RAT runs in CI already; do not ask for it again.”</span>`]]) }) : ""}
     ${opts.precedents ? precedentsCard(opts.precedents) : ""}
     ${lookups ? card({ icon: "layers", title: "Knowledge it looked up", tag: 4, aside: "lumen-repo at generation 42",
       body: tbl(["Call", "Looked at", "Result", ["When", "nw"]], [
@@ -300,6 +322,9 @@ view("runs", {
     precedents: { label: "Your earlier decisions on similar cases, given to the run", sel: true, tall: true, covers: ["Run.context.precedents", "your own words, as you wrote them", "only decisions with your words", "the same automation only"], render: () => page("all", "r2", { precedents: "some" }) },
     "precedents-none": { label: "No earlier decision close enough: the card says so", sel: true, covers: ["an empty list"], render: () => page("all", "r2", { precedents: "none" }) },
     "precedents-gone": { label: "One decision it was given is no longer kept: counted, not shown", sel: true, covers: ["a source that no longer reads", "the prompt still has it"], render: () => page("all", "r2", { precedents: "gone" }) },
+    "precedent-rule": { label: "Make it a rule: a decision becomes a row of the decision table, the exact lines first", sel: true, tall: true, covers: ["POST /automations/:id/decision-table {dry_run}", "words from the decision, the owner keeps or drops each", "only restricts", "hash, compare-and-set, audited"], render: () => { page("all", "r2", { precedents: "some" }); ruleDialog(); } },
+    "precedent-ruled": { label: "A decision that is a rule now: said on the precedent", sel: true, covers: ["the row's source"], render: () => { page("all", "r2", { precedents: "ruled" }); toasts([["Row added to pr-review's decision table · saved to automations/pr-review/automation.yaml", "ok", "Open"]]); } },
+    "decision-table-applied": { label: "The rows of the decision table a run was held to: a draft held, one never proposed", sel: true, tall: true, covers: ["Run.context.table", "held by your decision table", "refused: never proposed"], render: () => page("all", "r2", { table: true }) },
     "knowledge-lookups": { label: "What a run looked up in its knowledge packs", sel: true, tall: true, covers: ["knowledge.jsonl: keys and generations, never text", "the snapshot it read"], render: () => page("all", "r2", { lookups: true }) },
     tripwire: { label: "Tripped: possible prompt injection, automation held", sel: true, tall: true, covers: ["signals judged from tool calls", "evidence as plain text", "held pill", "auto draft held", "Not an attack / Keep held"], render: () => page("all", "r9") },
     "tripwire-released": { label: "Not an attack: hold lifted, draft still waits", sel: true, covers: ["POST /runs/:id/tripwire {verdict}", "item done", "flag cleared"], render: () => { page("all", "r9", { released: true }); toasts([["Hold lifted on issue-triage · its draft waits in the Inbox", "ok", "Open"]]); } },

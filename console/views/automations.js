@@ -242,6 +242,7 @@ function voteDetail(opts = {}) {
         ${opts.events ? eventsCard() : ""}
         ${fold("Runbook", "runbook.md", html`<div class="md"><h2>Before approving</h2><ul><li>Only approve what was checked on this machine.</li><li>Merging is for maintainers; mine is review only.</li></ul></div>`, !!opts.runbook)}
         ${card({ icon: "alert", title: "When it finds something", body: tbl(["When", "Then"], [["a required check fails", "draft a request for changes for approval with the failing output, and a required item"], ["a licence or NOTICE gap", "a recommended item for Claude to open a follow-up PR"], ["something only I can judge", "a required item for me, with how to check it"]]) })}
+        ${opts.table ? decisionTableCard(opts.table) : ""}
         ${opts.gaps ? gapsCard(opts.gaps) : ""}
         ${opts.steps ? stepsCard(opts.steps) : ""}
         ${opts.drops ? dropsCard(opts.drops) : ""}
@@ -767,6 +768,26 @@ function exampleTried(o = {}) {
   </div>`, html`${btn("Cancel", { kind: "quiet" })}${btn("Edit the example", { kind: "quiet" })}${btn("Not quite, try again", { icon: "refresh", disabled: left === 0 })}${btn("Save paused", { kind: "primary", icon: "check" })}`, { icon: "plus", wide: true });
 }
 
+// Decision table: rows the owner approved from their own decisions. Each row only restricts: it holds a draft for
+// you, stops it being proposed, or tells the run something it must do. It never sends anything.
+const DT_OUT = { hold: ["holds it for you", "warn"], never: ["never proposed", "bad"], tell: ["tells the run", "info"] };
+const DT_ROWS = [
+  ["hold", ["vote", "lumen"], "list-reply", "Never vote +1 before the checksums are verified against the KEYS file.", "a draft you rejected · 2 days ago"],
+  ["never", ["licence", "headers"], "review-comment", "RAT runs in CI already; do not ask for it again.", "an item you dropped · 3 weeks ago"],
+  ["tell", ["tarball"], "", "Count the files in the source tarball against the signed list.", "a re-run's note · 1 month ago"],
+];
+function decisionTableCard(mode = "rows") {
+  const rows = mode === "empty" ? [] : DT_ROWS;
+  const body = rows.length
+    ? tbl(["Rule", ""], rows.map(([o, about, action, words, from]) => [
+      html`<div class="chipset">${pill(DT_OUT[o][0], DT_OUT[o][1])}<span class="muted">when the case is about</span>${about.map((w) => chip(w))}<span class="muted">·</span>${action ? html`<span class="mono">${action}</span>` : html`<span class="muted">any draft</span>`}</div><div>“${words}”</div><div class="muted">from ${lnk(from, "#")}</div>`,
+      btn("Remove", { cls: "sm", icon: "x" }),
+    ]))
+    : html`<div class="empty-line">No rows yet. On a run's “Your earlier decisions it was given”, Make it a rule turns one of your decisions into a row here.</div>`;
+  return card({ icon: "check", title: "Decision table", tag: rows.length || "", body,
+    note: html`Your own decisions, kept as rules in <span class="mono">automation.yaml</span> under <span class="mono">decision_table</span>. A row applies when every one of its words is in the case (its title, inputs, event or case). It only ever restricts: it holds a draft for you, keeps one from being proposed, or tells the run what it must do. When rows disagree, never proposed wins, then held.` });
+}
+
 function page(sel, opts = {}) {
   const a = AUTOMATIONS.find((x) => x.id === sel);
   top(a ? ["Build", "Automations", a.name] : sel ? ["Build", "Automations", sel] : ["Build", "Automations"]);
@@ -819,6 +840,9 @@ view("automations", {
     autopilot: { tall: true, label: "Autopilot on: the Permissions card says auto since 18 Dec (#44)", sel: true, covers: ["permissions.team-note: auto", "autopilot.undo_secs"], render: () => page("pr-digest", { autopilot: true }) },
     shadow: { label: "Shadow mode: auto drafts wait for you", sel: true, covers: ["shadow: 5", "2 of 5 confirmed runs", "pill in the header"], render: () => page("pr-review", { shadow: true }) },
     learning: { label: "Learning: what it learned from your decisions", sel: true, tall: true, covers: ["GET /automations/:id/learning", "approved-as-written rate with its count", "proposal history", "Revert (POST /proposals/:id/revert)"], render: () => page("pr-review") },
+    "decision-table": { label: "Decision table: your decisions kept as rules (hold, never proposed, tell the run)", sel: true, tall: true, covers: ["automation.yaml decision_table", "every word must be in the case", "only restricts", "never > hold > tell"], render: () => page("pr-review", { table: "rows" }) },
+    "decision-table-empty": { label: "Decision table: no rows yet, and where they come from", sel: true, covers: ["Make it a rule on a run's precedents"], render: () => page("pr-review", { table: "empty" }) },
+    "decision-table-remove": { label: "Removing a row: the exact lines first", sel: true, tall: true, covers: ["DELETE /automations/:id/decision-table {dry_run}", "hash, compare-and-set, audited", "only those lines"], render: () => { page("pr-review", { table: "rows" }); dialog("Remove this row from Lumen pull-request review's decision table?", html`<div>Hangar removes these lines from <span class="mono">automations/pr-review/automation.yaml</span>:</div>${diff([["-", "  - about: [licence, headers]"], ["-", "    action: review-comment"], ["-", "    outcome: never"], ["-", "    words: \"RAT runs in CI already; do not ask for it again.\""]])}<div class="muted">Runs started after this are no longer held to it. The decision it came from is still yours, and can be given to a run as a precedent.</div>`, dialogActions("Remove", { icon: "x" }), { icon: "check" }); } },
     "learning-paused": { label: "Learning paused after two rejected proposals", sel: true, tall: true, covers: ["Propose again (POST /automations/:id/learn)"], render: () => page("pr-review", { learning: "paused" }) },
     history: { label: "History: the changes made through Hangar", sel: true, tall: true, covers: ["GET /automations/:id/history", "by whom", "measured where Hangar measures", "Older… by time"], render: () => page("pr-review", { history: "default" }) },
     "history-empty": { label: "History: none yet", sel: true, tall: true, render: () => page("pr-review", { history: "empty" }) },
