@@ -215,7 +215,7 @@ const tableCard = () => card({ icon: "check", title: "Your decision table, appli
     [pill("holds it for you", "warn"), html`${chip("vote")}${chip("lumen")}`, html`“Never vote +1 before the checksums are verified against the KEYS file.”`],
     [pill("tells the run", "info"), html`${chip("tarball")}`, html`“Count the files in the source tarball against the signed list.”`],
   ]),
-  note: html`Rows of ${lnk("pr-review's decision table", "#")} whose words are all in this case. The run was told them as rules; its reply on the list was held for you by the first.` });
+  note: html`Rows of ${lnk("pr-review's decision table", "#")} whose words were all in this case when it started. The run was told them as rules; a row added since holds its drafts too.` });
 
 function runDetail(r, opts = {}) {
   const { transcript = "", prompt = false, released = false, stop = "", lookups = false, overSoft = false, verifyBlocked = false } = opts;
