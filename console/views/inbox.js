@@ -325,8 +325,10 @@ function apNeedDetail() {
     ${alert(html`Autopilot for ${apMono("team-note")} went back to approval.`, "You undid a draft on 21 Dec (within its 10 minute window). It is offered again after 10 more drafts you approve unchanged.", "info")}`;
 }
 
-/** `status`: pending, applied, undone. */
-function apDetail({ status = "pending", name = AP.action } = {}) {
+/** `status`: pending, applied, undone. `tally`: the whole record since the model last changed, when a draft in it
+ *  was changed (each one asks for more unchanged ones, so the offer is as sure as 10 in a row). */
+const apTally = () => kv("Since the model last changed", "22 of 23 as written", "you edited 1: it took 22 unchanged, not 10, to be as sure");
+function apDetail({ status = "pending", name = AP.action, tally = false } = {}) {
   const pending = status === "pending";
   const applied = status === "applied";
   const undone = status === "undone";
@@ -337,16 +339,17 @@ function apDetail({ status = "pending", name = AP.action } = {}) {
     ${head(apTitle(name), [lnk(name, "#"), lnk(AP.auto, "#"), "you approved the last 10 unchanged", html`suggested ${AP.age} ago`])}
     ${applied ? alert("On since 18 Dec.", "7 sent on their own, 0 undone. Each waited 10 minutes first.", "ok") : ""}
     ${undone ? alert("Went back to approval on 21 Dec.", "You undid a draft (Team note: 7 open PRs, 3 waiting on review) within its 10 minute window. The first draft you reject or undo switches it back to approval. It is offered again after 10 more drafts you approve unchanged.", "warn") : ""}
-    ${card({ icon: "inbox", title: "The record", tag: 1, aside: "10 drafts, no edit", body: html`<div class="pad stack">${grid(pending ? 2 : 3, [
+    ${card({ icon: "inbox", title: "The record", tag: 1, aside: "10 drafts, no edit", body: html`<div class="pad stack">${grid(pending && !tally ? 2 : 3, [
         kv("Approved with no edit", "10 of 10", "none flagged, none held"),
         kv("Over", "12 days", "first 6 Dec · last 18 Dec"),
+        ...(tally ? [apTally()] : []),
         ...(pending ? [] : [kv("Since 18 Dec", undone ? "3 sent on their own, 1 undone" : "7 sent on their own, 0 undone")])])}
       ${tbl(["Last drafts", "Approved"], AP_DRAFTS.map(([subj, when]) => [lnk(subj, "#"), when]))}</div>`,
       note: html`Counted: your own decisions on ${apMono("team-note")} drafts from ${apMono(AP.auto)}. A draft from a flagged case or a held run never counts.` })}
     ${card({ icon: "shield", title: pending ? "Proposed contract" : "Contract", tag: 2, body: html`<div class="pad">${apContract()}</div>`,
       note: "Built from what those 10 drafts used, and nothing wider: their recipients, the hosts they linked to, and the longest one." })}
     ${card({ icon: "clock", title: "Undo window", tag: 3, body: html`<div class="pad"><b>10 minutes:</b> each auto-sent draft waits 10 minutes and you can Undo it.</div>` })}
-    ${card({ icon: "shield", title: "Guard rails", tag: 4, body: html`<div class="pad"><ul class="ap-rails"><li>The first draft you reject or undo switches it back to approval.</li><li>A draft outside the contract waits for you as today.</li><li>A change to the model, a skill or a guideline starts the count again.</li></ul></div>` })}`;
+    ${card({ icon: "shield", title: "Guard rails", tag: 4, body: html`<div class="pad"><ul class="ap-rails"><li>The first draft you reject or undo switches it back to approval.</li><li>A draft outside the contract waits for you as today.</li><li>A change to the model, a skill or a guideline starts the count again.</li><li>A draft you edited, rejected or undid since then asks for more unchanged ones before it is offered.</li></ul></div>` })}`;
 }
 function apPage(opts = {}) {
   top(["Work", "Inbox", "Earned autopilot"]);
@@ -779,6 +782,7 @@ view("inbox", {
     "suggestion-contract-stale": { label: "No longer suggested: the contract changed", sel: true, covers: ["re-checked on read"], render: () => contractPage({ status: "stale" }) },
     "autopilot": { label: "Earned autopilot: the row in Waiting for me (#44)", sel: true, covers: ["suggestion facet permissions.<action>", "10 approved unchanged", "over 12 days"], render: () => apPage({ sel: "", detail: empty("Select a draft", "Its full text, where it goes and why the automation proposed it are shown here.", { icon: "inbox" }) }) },
     "autopilot-detail": { tall: true, label: "Earned autopilot: the record, the contract, the undo window (#44)", sel: true, covers: ["the 10 drafts", "contract from what was used, nothing wider", "undo_secs", "guard rails", "Change (a), Keep as is (r)"], render: () => apPage() },
+    "autopilot-detail-tally": { tall: true, label: "Earned autopilot after an edit: the whole record since the model changed, and why it took more (#44)", sel: true, covers: ["a Beta record as sure as 10 in a row", "only stricter", "your autopilot_after"], render: () => apPage({ tally: true }) },
     "autopilot-confirm": { tall: true, label: "Change: two parts of automation.yaml (#44)", sel: true, covers: ["POST /suggestions/:id/apply {dry_run, hash}", "permissions.<action>: auto", "autopilot: {undo_secs, contract}"], render: () => { apPage(); apConfirm(); } },
     "autopilot-applied": { tall: true, label: "Applied: on since 18 Dec, with Undo (#44)", sel: true, covers: ["definition.tuned", "counts since", "Undo"], render: () => { apPage({ status: "applied" }); toasts([["Autopilot is on for team-note. Each draft waits 10 minutes first.", "ok"]]); } },
     "autopilot-reverted-need": { label: "A note: autopilot went back to approval (#44)", sel: true, covers: ["need kind autopilot_off", "the undone draft", "offered again after 10 more"], render: () => { top(["Work", "Inbox", "Autopilot went back to approval"]); const { list: L, detail: D } = layout("split", { sel: true }); L(list("pending", AP_NEED.key, { ap: "revert", sug: false })); D(apNeedDetail()); } },
