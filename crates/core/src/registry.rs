@@ -285,6 +285,13 @@ impl Registry {
                     push(format!("autopilot names action `{action}`, which is not in actions.yaml"));
                 }
             }
+            for (i, row) in a.spec.decision_table.iter().enumerate() {
+                if let Some(action) = &row.action
+                    && !self.actions.contains_key(action)
+                {
+                    push(format!("decision_table row {} names action `{action}`, which is not in actions.yaml", i + 1));
+                }
+            }
             for action in a.spec.send_after.keys() {
                 match self.actions.get(action) {
                     None => push(format!("send_after names action `{action}`, which is not in actions.yaml")),

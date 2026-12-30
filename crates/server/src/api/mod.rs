@@ -7,6 +7,7 @@ mod automations;
 mod away;
 mod bundle;
 mod change;
+mod decision_table;
 mod drafts;
 mod friction;
 mod items;
@@ -192,6 +193,9 @@ pub fn routes() -> Router<Engine> {
         .route("/suggestions/{id}/apply", post(suggestions::apply))
         .route("/suggestions/{id}/dismiss", post(suggestions::dismiss))
         .route("/suggestions/{id}/delay", post(suggestions::offer_delay))
+        .route("/automations/{id}/decision-table", post(decision_table::add))
+        .route("/automations/{id}/decision-table/remove", post(decision_table::remove))
+        .route("/runs/{id}/rule", get(decision_table::rule))
         .route("/automations/{id}/send-after", post(suggestions::edit_send_after))
         .route("/automations/{id}/send-after/undo", post(suggestions::undo_send_after))
         .route("/suggestions/{id}/undo", post(suggestions::undo))

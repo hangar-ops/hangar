@@ -762,22 +762,35 @@ impl RunEngine {
         // wrote reads no prompt); the run records which, and saves that now so its page shows them while it works.
         // A trial's twin is given what its real run was, when it was given any (`precedents_for`); an eval or shadow
         // run never.
-        let precedents = if self.scope.executor().ok().and_then(ExecutorSpec::agent).is_some()
-            && (run.kind == RunKind::Real || run.kind == RunKind::Trial && run.context.precedents.is_some())
-        {
-            let case_now = match &run.case_id {
-                Some(id) => self.inner.store.get_case(id).await.ok(),
-                None => None,
-            };
+        let case_now = match &run.case_id {
+            Some(id) => self.inner.store.get_case(id).await.ok(),
+            None => None,
+        };
+        let agent = self.scope.executor().ok().and_then(ExecutorSpec::agent).is_some();
+        let precedents = if agent && (run.kind == RunKind::Real || run.kind == RunKind::Trial && run.context.precedents.is_some()) {
             let given = self.precedents_for(&run, case_now.as_ref()).await;
             run.context.precedents = given.as_ref().map(|g| g.iter().map(|p| p.source.clone()).collect());
-            let _ = self.inner.store.set_run_context(&run.id, run.context.clone()).await;
             given.as_deref().and_then(prompt::precedents_section)
         } else {
             None
         };
+        // The rows of the owner's decision table that apply to this case, for every run whatever runs it (a program's
+        // drafts are held to them too): recorded as they are now, and told to an AI tool as rules, after the data.
+        // A trial's twin is told what its real run was (copied when it was started), so the two compare on one prompt.
+        if run.kind != RunKind::Trial {
+            let table = self.table_now(&run, case_now.as_ref());
+            run.context.table = (!table.is_empty()).then_some(table);
+        }
+        let told = [precedents, if agent { run.context.table.as_deref().and_then(crate::decision_table::table_section) } else { None }]
+            .into_iter()
+            .flatten()
+            .collect::<String>();
+        let told = (!told.is_empty()).then_some(told);
+        if run.context.precedents.is_some() || run.context.table.is_some() {
+            let _ = self.inner.store.set_run_context(&run.id, run.context.clone()).await;
+        }
         let invoked = match self.scope.executor() {
-            Ok(_) => self.invoke(&run, cancel, slot.index(), precedents).await,
+            Ok(_) => self.invoke(&run, cancel, slot.index(), told).await,
             Err(e) => Err(ExecError::Failed(e.to_string())),
         };
         let (invoked, manifest, asked) = match invoked {
@@ -1365,6 +1378,9 @@ impl RunEngine {
         // action while the run went on holds this run's drafts too.
         let reg = self.policy_now();
         let permissions = reg.permissions_of(&run.automation_id);
+        // The owner's decision table: the rows this run was told, and any that apply now (only ever stricter). When
+        // its case cannot be read, which apply cannot be told: every draft that could go on its own waits.
+        let table = self.table_for(run).await;
         let mut classified: Vec<(Draft, Policy, Vec<String>, bool)> = Vec::new();
         // Undo windows of earned autopilots (#44), by draft id.
         let mut windows: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
@@ -1448,6 +1464,23 @@ impl RunEngine {
                 d.decided_at = Some(now);
                 d.outcome = Some(refusal.unwrap_or_else(|| crate::drafts::contract_outcome(&broken)));
             }
+            // A row of the owner's decision table: never proposed, or held for the owner when it could go on its own.
+            // A draft already refused (its permissions, an unknown action) keeps the reason it was refused for.
+            let mut never_why: Option<String> = None;
+            if !refused
+                && policy != Policy::Never
+                && let Some(stop) = crate::decision_table::stop_for(&table, &d.action)
+            {
+                if let Some(why) = stop.refusal() {
+                    policy = Policy::Never;
+                    d.policy = Policy::Never;
+                    never_why = Some(why);
+                } else if policy == Policy::Auto {
+                    policy = Policy::Approve;
+                    d.policy = Policy::Approve;
+                    d.outcome = Some(stop.held());
+                }
+            }
             // A change to a page that exists, or a publish that cannot be taken back, waits for the owner whatever the policy.
             if policy == Policy::Auto
                 && !refused
@@ -1477,10 +1510,10 @@ impl RunEngine {
                 Policy::Never => {
                     d.status = DraftStatus::Rejected;
                     d.decided_at = Some(now);
-                    d.outcome = Some(if known {
-                        "Refused by the automation's permissions.".into()
-                    } else {
-                        format!("`{}` is not an action in actions.yaml.", p.action)
+                    d.outcome = Some(match never_why {
+                        Some(why) => why,
+                        None if known => "Refused by the automation's permissions.".into(),
+                        None => format!("`{}` is not an action in actions.yaml.", p.action),
                     });
                 }
                 Policy::Auto | Policy::Approve => {}

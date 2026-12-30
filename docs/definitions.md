@@ -113,6 +113,12 @@ permissions:                           # what it may do outward, per action
   list-reply: approve
   merge: never
 
+decision_table:                        # your own rules for cases like these (see Your decision table)
+  - about: [storage, backends]         # every word must be in the case
+    action: list-reply                 # hold and never: only this action's drafts (left out: any draft)
+    outcome: hold                      # hold | never | tell
+    words: "Wait for the storage split to land before approving anything that builds on it."
+
 on_finding:                            # given to the agent verbatim
   - { when: every check passes, then: Draft an approval listing the checks that ran. }
   - { when: a new blocking issue, then: Add a required item for me to confirm it. }
@@ -290,6 +296,23 @@ They are in the task prompt as data, after the case and before your steps, note 
 - **The run page** lists the ones a run was given ("Your earlier decisions it was given"), read again from where you made them; the run itself records only where each came from. One you have deleted or reopened since is counted there, not shown. When none was close enough, it says so; a run that was not given any to look at (from before this existed, or when they could not be read) shows nothing.
 - **What is kept:** the run's saved prompt (`runs/<id>/prompt.md`) holds what it was given, your words included, like every other part of a run's record. Deleting an item takes its reason out of the database and out of every later run's prompt, not out of the records of runs already given it.
 - **Asked again:** a decision that would be given changes the question, so a run you start by hand after a new one is asked anew rather than given an earlier answer (below); while they cannot be read, no earlier answer is given at all.
+
+### Your decision table
+
+Rules you keep for an automation's cases, under `decision_table:` in its file. You can write a row by hand, or press **Make it a rule…** on one of your decisions a run was given (above). Hangar then fills in a row from it, you change what you like, and you see the exact lines before they are added.
+
+- **When a row applies:** every word in its `about` is in the case: the run's title, its text inputs, its event's title and its case's title (not the body of a message, so pick words a case like it is titled with). Words are matched as precedents match them: lowercase letters and digits, three or more, common words left out. A row needs at least one word.
+- **What it does:**
+  - `hold`: a draft like this waits for you, even when its action is `auto`, under earned autopilot, or with a send-after countdown.
+  - `never`: a draft like this is not proposed. It is refused, and its outcome quotes your words.
+  - `tell`: the run is given your words as a rule it must follow.
+
+  `action` limits `hold` and `never` to one action's drafts. When rows disagree about a draft, never wins, then hold.
+- **What the run is told:** the rows that apply to its case, in its task prompt after your earlier decisions and before your steps, as rules (they are your own words, from your own file). Every AI tool gets them the same way. A program you wrote reads no prompt, but its drafts are held to the rows all the same.
+- **What a run is held to:** the rows that applied when it started (its page lists them under "Your decision table, applied"), and any row that applies now. A row you add while a run is going holds its drafts too, and so does one you add while a draft waits out an autopilot's undo window or a send-after countdown: it comes back to you unsent. One you remove still holds the run that was told it. When Hangar cannot read a draft's run or case to check, the draft waits for you. A model trial's twin is told the rows its real run was.
+- **It only restricts:** a row can never send a draft, lift a hold, widen a grant or turn a policy to `auto`. Adding or removing a row does not switch an earned autopilot back: the drafts it holds simply wait for you.
+- **Changes:** adding or removing a row from the app shows the exact lines first, is written only if the file is as shown, and is audited. A table not written as a block list two spaces in is left for you to edit by hand. At most 50 rows; a row's words are one line of at most 300 characters.
+- An answer given again (below) needs the same rows to apply: a new row asks anew.
 
 ### The same question again: the earlier answer
 
@@ -607,7 +630,7 @@ What each AI tool can show differs. Codex has no permission layer, so it only re
 
 ### What a run gets
 
-The task prompt holds the inputs (text ones as fenced data blocks, like the event), the event, the case history, your earlier decisions on similar cases (above), the steps, the runbook and the finding rules. The appended system prompt holds Hangar's ground rules, the actions it may propose (with their policies), the guidelines, the knowledge (with paths, how to look it up, and a rule: when its sources disagree, say so, with what each says) and the skills. Both are saved in `runs/<id>/` and shown on the run page.
+The task prompt holds the inputs (text ones as fenced data blocks, like the event), the event, the case history, your earlier decisions on similar cases (above), the rows of your decision table that apply, the steps, the runbook and the finding rules. The appended system prompt holds Hangar's ground rules, the actions it may propose (with their policies), the guidelines, the knowledge (with paths, how to look it up, and a rule: when its sources disagree, say so, with what each says) and the skills. Both are saved in `runs/<id>/` and shown on the run page.
 
 An AI tool's run ends with a structured result (summary, outcome, findings, action items, drafts). A run whose AI tool answers without one, or with one that has no summary, fails with a required item, keeping its last words as the summary: nothing it meant to report is silently dropped. A finding can say `injection: true` when outside text tried to steer the run (it only flags; see above). Every run gets `TMPDIR` (and `TMP`, `TEMP`) set to a `.tmp` folder in its own workspace, the one place every AI tool's sandbox lets it write. A command executor writes the same JSON to `$HANGAR_RUN_DIR/result.json`; without it, a zero exit is a plain success. It also gets `HANGAR_RUN_ID`, `HANGAR_WORKSPACE` (both, like `HANGAR_RUN_DIR`, absolute paths even when the home was given as a relative path), `HANGAR_INPUTS_FILE` (the run's inputs as JSON), and for an event run `HANGAR_EVENT_FILE` (the event as JSON). Both are files in the run's records, never environment variables: a process's environment can be read by other programs while it runs, and a command executor is not sandboxed.
 

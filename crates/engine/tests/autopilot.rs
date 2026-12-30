@@ -780,6 +780,36 @@ async fn an_automation_held_during_the_window_does_not_send_and_waits_for_the_ow
 }
 
 #[tokio::test]
+async fn a_decision_table_row_added_during_the_window_keeps_it_for_the_owner() {
+    let h = harness();
+    on(&h).await;
+    write(h.home.path(), "automations/digest/automation.yaml", &file(&h).replace("undo_secs: 600", "undo_secs: 3"));
+    h.e.reload();
+    let d = propose_in_window(&h, "Digest ready").await;
+    assert_eq!(d.status, DraftStatus::Sending);
+    let run = h.e.store().get_run(&d.run_id).await.expect("run");
+    let word = hangar_core::precedent::words(&run.title).into_iter().next().expect("a word of its title");
+    let row = hangar_core::decision_table::Row {
+        about: vec![word],
+        action: None,
+        outcome: hangar_core::decision_table::Outcome::Hold,
+        words: "This week's digest waits for me.".into(),
+        from: None,
+    };
+    let change = hangar_engine::decision_table::TableChange::Add(row);
+    let preview = h.e.edit_decision_table("digest", change.clone(), None, true).await.expect("previewed");
+    h.e.edit_decision_table("digest", change, Some(&preview.hash), false).await.expect("added");
+    let id = d.id.clone();
+    h.clock.advance((d.send_at.expect("its window") - h.clock.now()).to_std().expect("positive"));
+    wait_for("it to go back", || async { h.e.store().get_draft(&id).await.expect("draft").status == DraftStatus::Pending }).await;
+    let back = h.e.store().get_draft(&id).await.expect("draft");
+    assert_eq!(back.outcome.as_deref(), Some("Held by your decision table: “This week's digest waits for me.”"));
+    // A rule that only restricts never costs the owner the autopilot they earned.
+    assert!(h.e.store().autopilot_stop("digest", "note").await.expect("read").is_none(), "not switched back");
+    assert_eq!(h.e.registry().automations["digest"].spec.permissions.policy_for("note"), Policy::Auto);
+}
+
+#[tokio::test]
 async fn a_hand_written_auto_action_without_an_autopilot_goes_as_it_always_did() {
     let h = harness_with("name: PR digest\npermissions: { default: approve, note: auto }\n");
     let d = propose(&h, "x").await;
@@ -1225,8 +1255,9 @@ async fn an_edit_during_a_run_leaves_its_print_as_the_manifest_it_was_given() {
     let given = e.autopilot_print("digest").await.expect("print");
     exec.push_json(json!({ "summary": "s" }));
     let run = e.start_run("digest", StartRun::manual(Map::new())).await.expect("starts");
+    // The tool has the request: everything the run was given (its manifest, its print) is settled by then.
     for _ in 0..1000 {
-        if e.store().get_run(&run.id).await.expect("run").status == RunStatus::Running {
+        if !exec.requests().is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2021,4 +2052,30 @@ async fn captures_arriving_together_share_the_apps_limit() {
         made += usize::from(t.await.expect("joined"));
     }
     assert_eq!(made, most, "exactly the limit got through");
+}
+
+#[tokio::test]
+async fn a_never_row_added_during_the_window_refuses_the_send() {
+    let h = harness();
+    on(&h).await;
+    write(h.home.path(), "automations/digest/automation.yaml", &file(&h).replace("undo_secs: 600", "undo_secs: 3"));
+    h.e.reload();
+    let d = propose_in_window(&h, "Digest ready").await;
+    let run = h.e.store().get_run(&d.run_id).await.expect("run");
+    let word = hangar_core::precedent::words(&run.title).into_iter().next().expect("a word of its title");
+    let row = hangar_core::decision_table::Row {
+        about: vec![word],
+        action: None,
+        outcome: hangar_core::decision_table::Outcome::Never,
+        words: "No digest this week.".into(),
+        from: None,
+    };
+    let change = hangar_engine::decision_table::TableChange::Add(row);
+    let preview = h.e.edit_decision_table("digest", change.clone(), None, true).await.expect("previewed");
+    h.e.edit_decision_table("digest", change, Some(&preview.hash), false).await.expect("added");
+    let id = d.id.clone();
+    h.clock.advance((d.send_at.expect("its window") - h.clock.now()).to_std().expect("positive"));
+    wait_for("it to be refused", || async { h.e.store().get_draft(&id).await.expect("draft").status == DraftStatus::Rejected }).await;
+    let back = h.e.store().get_draft(&id).await.expect("draft");
+    assert_eq!(back.outcome.as_deref(), Some("Never proposed: your decision table says “No digest this week.”"));
 }

@@ -489,10 +489,15 @@ impl<S: crate::Scope> Engine<S> {
         let id = r.automation.id.as_str();
         let mut defs = BTreeMap::new();
         // What an autopilot writes into the file itself (and what only steers Hangar's suggestions or
-        // warnings) decides nothing about what a run does.
+        // warnings) decides nothing about what a run does. Nor does the decision table: its rows only hold or refuse
+        // drafts, and what a `tell` row adds to a matching case's prompt is per case, like a precedent; a rule the
+        // owner adds never switches an earned autopilot back.
         defs.insert(
             "automation".to_string(),
-            json_hash(&r.automation.spec, &["permissions", "autopilot", "send_after", "shadow", "analyse", "limits", "reuse_answers"]),
+            json_hash(
+                &r.automation.spec,
+                &["permissions", "autopilot", "send_after", "shadow", "analyse", "limits", "reuse_answers", "decision_table"],
+            ),
         );
         defs.insert("runbook".into(), hash_hex(r.automation.runbook.as_deref().unwrap_or_default().as_bytes()));
         for g in &r.guidelines {

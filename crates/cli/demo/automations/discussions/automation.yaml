@@ -28,3 +28,8 @@ lifecycle:
   case: one [DISCUSS] thread on dev@
   done_when: the thread reaches a decision, moves to a [PR], or goes quiet for two weeks
   stale_after_days: 14
+decision_table:
+  - about: [roadmap, 2027]
+    action: list-reply
+    outcome: hold
+    words: "Anything about the 2027 roadmap waits for me: it is not settled yet."

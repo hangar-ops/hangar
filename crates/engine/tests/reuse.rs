@@ -362,3 +362,27 @@ async fn a_new_decision_of_the_owners_on_a_similar_case_asks_again() {
     assert!(!ran);
     assert_eq!(third.context.reused_from.map(|f| f.run), Some(again.id));
 }
+
+#[tokio::test]
+async fn a_new_row_of_the_decision_table_for_the_question_asks_again() {
+    let h = harness(ASK);
+    let q = "How long is the sign-in code valid?";
+    let (first, _) = ask(&h, asking(q), says("30 seconds.")).await;
+    let row = hangar_core::decision_table::Row {
+        about: vec!["sign".into(), "code".into()],
+        action: None,
+        outcome: hangar_core::decision_table::Outcome::Tell,
+        words: "Quote the file and line the answer comes from.".into(),
+        from: None,
+    };
+    let change = hangar_engine::decision_table::TableChange::Add(row);
+    let preview = h.e.edit_decision_table("ask", change.clone(), None, true).await.expect("previewed");
+    h.e.edit_decision_table("ask", change, Some(&preview.hash), false).await.expect("added");
+    let (again, ran) = ask(&h, asking(q), says("30 seconds (guide.md, line 2).")).await;
+    assert!(ran && again.context.reused_from.is_none(), "a rule the earlier answer was never told");
+    assert_ne!(first.context.answer_key, again.context.answer_key);
+    assert_eq!(again.context.table.as_ref().map(Vec::len), Some(1));
+    let (third, ran) = ask(&h, asking(q), says("unused")).await;
+    assert!(!ran);
+    assert_eq!(third.context.reused_from.map(|f| f.run), Some(again.id));
+}

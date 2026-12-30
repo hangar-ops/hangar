@@ -163,9 +163,14 @@ by the same case first and then the distinctive words the two situations share,
 at most three, and never from a tripped run, a flagged case or Hangar's own
 reasons. The run page shows which. Picked over an outside memory layer (a
 vector store, a hosted service): nothing leaves the machine, the choice is
-explainable, and the measure held (the eval gate, below). Next, if the evidence
-asks for it: precedents an owner approves as standing rules, and a judge step
-that checks a draft against them before it reaches the Inbox.
+explainable, and the measure held (the eval gate, below).
+
+**Decision table (done 2026-12-30):** the owner's standing rules, made from their
+own decisions (Make it a rule… on a precedent) or written by hand: when every word
+of a row is in the case, hold a draft for the owner, never propose one, or tell the
+run. Rows only restrict. Next: a Bayesian check on earned autopilot and send-after
+offers (a posterior on approvals as written, on top of the streak), then a draft
+check against the table and precedents before a draft reaches the Inbox.
 
 ### 5. Budgets and a cost ledger (#5, done)
 

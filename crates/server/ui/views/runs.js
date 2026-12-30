@@ -14,6 +14,7 @@ import { fmtDuration, usd } from "../utils.js";
 import { md } from "../md.js";
 import { applyGrant } from "../grants.js";
 import { overSoftAlert } from "../limits.js";
+import { appliedCard, makeRule } from "../decision-table.js";
 import { questionOf } from "../question.js";
 import { bindQuestion } from "../question-bind.js";
 
@@ -301,14 +302,16 @@ function precedentsCard(r) {
   const ps = r.precedents || [];
   const title = "Your earlier decisions it was given";
   if (!given.length) return card({ icon: "clock", title, body: html`<div class="empty-line">None was close enough: no earlier decision of yours on a case like this one.</div>` });
+  const ruled = r.ruled || [];
   const rows = ps.map((p) => [
     ago(p.at, " ago"),
     DECIDED[p.kind] || p.kind,
     lnk((p.situation || "").split("\n")[0] || "(untitled)", p.link || "#"),
     html`<span class="muted">“${p.words}”</span>`,
+    ruled.includes(p.source) ? html`<span class="muted">a rule now</span>` : btn("Make it a rule…", { cls: "sm", icon: "check", data: { rule: p.source } }),
   ]);
   const gone = given.length - ps.length;
-  return card({ icon: "clock", title, tag: given.length, body: rows.length ? tbl(["When", "You", "On", "Your words"], rows) : "",
+  return card({ icon: "clock", title, tag: given.length, body: rows.length ? tbl(["When", "You", "On", "Your words", ""], rows) : "",
     note: html`Your decisions on the most similar earlier cases of this automation, with your own words, were in its prompt as data: it is told to follow them where this case is alike and to say so where it is not.${gone > 0 ? html` ${gone} of them ${gone === 1 ? "is" : "are"} no longer kept (deleted or reopened since); the prompt it was given still shows ${gone === 1 ? "it" : "them"}.` : ""}` });
 }
 
@@ -397,6 +400,7 @@ function renderRun(el, r, { back, keepTranscript = null }) {
     ${r.case ? card({ icon: "case", title: "Case", aside: r.case.title, right: html`${r.case.flag ? pill("flagged", "bad") : ""}${pill(r.case.status, r.case.status === "active" ? "info" : "")}${lnk("open the case", `#/cases/${r.case.id}`)}` }) : ""}
     ${findings.length ? card({ icon: "alert", title: "Findings", tag: findings.length, body: tbl(["Severity", "Finding", "Detail"], findings) }) : ""}
     ${card({ icon: "todo", title: "Action items", tag: items.length || "", body: items.length ? tbl(["Priority", "Item", "Owner", "Status"], items) : html`<div class="empty-line">No action items.</div>`, note: r.closure === "open" && !active ? "The run stays open until every required item is done or dropped." : "" })}
+    ${appliedCard(r)}
     ${precedentsCard(r)}
     ${looked.length ? card({ icon: "layers", title: "Knowledge it looked up", tag: looked.length, aside: gens, id: "lookups-card", body: tbl(["Call", "Looked at", "Result", ["When", "nw"]], looked), note: "Hangar logs what each call looked at and how much came back, never the text or the query itself. prefetch is Hangar's own search for the run's input, before it started: its best sections were in the prompt. The run read a snapshot of the packs it links, as they were when it started." }) : ""}
     ${toolCalls.length ? card({ icon: "terminal", title: "Tools Hangar ran", tag: toolCalls.length, body: tbl(["Command", "Ran", "Result", ["When", "nw"]], toolCalls), note: "Hangar ran these for the run, outside its sandbox, with the program's own credentials; the run only saw the output." }) : ""}
@@ -416,6 +420,9 @@ function renderRun(el, r, { back, keepTranscript = null }) {
     try { await post(`/runs/${r.id}/cancel`); toast("Cancelling", "info"); } catch (e) { toast(e.message, "bad"); }
   });
   el.querySelector("[data-raise]")?.addEventListener("click", () => raiseLimit(r));
+  el.querySelectorAll("[data-rule]").forEach((b) => b.addEventListener("click", async () => {
+    if (await makeRule(r.id, r.automation_id, b.dataset.rule)) b.replaceWith(Object.assign(document.createElement("span"), { className: "muted", textContent: "a rule now" }));
+  }));
   const retry = async () => {
     try { const n = await post(`/runs/${r.id}/retry`, undefined, r.seen); toast("Retrying", "info", { href: `#/runs/${n.id}`, label: "Open" }); return undefined; } catch (e) { toast(e.message, "bad"); return false; }
   };

@@ -280,6 +280,7 @@ pub async fn seed(engine: &Engine, with_running: bool) -> Result<Seeded> {
     // A question asked twice while nothing it could read changed: the second run got the first one's answer.
     reused_answer(engine).await?;
     precedents(engine).await?;
+    held_by_table(engine).await?;
 
     // The digest's week notes you approved ten times without a change (#44):
     // Hangar offers to let them send on their own.
@@ -882,6 +883,74 @@ async fn precedents(engine: &Engine) -> Result<()> {
     for r in [first, noted, given] {
         engine.store().save_run(r).await?;
     }
+    Ok(())
+}
+
+/// A discussion reply that could have gone on its own (`list-reply` is auto for discussions) and waits for the owner
+/// instead: a row of the discussions' decision table applies to its case. Seeded as records, as `ingest` writes them.
+async fn held_by_table(engine: &Engine) -> Result<()> {
+    use hangar_core::enums::{Closure, TriggerKind};
+    let now = chrono::Utc::now() - chrono::Duration::hours(1);
+    let rows = engine.registry().automations.get("discussions").map(|a| a.spec.decision_table.clone()).unwrap_or_default();
+    let title = "[DISCUSS] The 2027 roadmap";
+    let mut run = hangar_core::model::Run {
+        id: hangar_core::model::new_id(),
+        automation_id: "discussions".into(),
+        case_id: None,
+        trigger: TriggerKind::Manual,
+        title: title.into(),
+        status: RunStatus::Succeeded,
+        closure: Closure::Closed,
+        summary: Some(hangar_core::outside::Outside::new("Three proposals for 2027; none has a vote yet. Drafted a short reply.".into())),
+        error: None,
+        inputs: json!({}),
+        event: Some(json!({ "id": "<roadmap@lists.example.org>", "title": title })),
+        findings: vec![],
+        cost_usd: Some(0.31),
+        agent: Some(Agent::Claude),
+        model: Some("sonnet".into()),
+        tokens: None,
+        steps: vec![],
+        deadline: None,
+        context: Default::default(),
+        created_at: now,
+        started_at: Some(now),
+        finished_at: Some(now + chrono::Duration::minutes(2)),
+        kind: hangar_core::model::RunKind::Real,
+        eval: None,
+        stop: None,
+    };
+    run.context.table = Some(hangar_core::decision_table::applying(&rows, title)).filter(|t| !t.is_empty());
+    let row = run
+        .context
+        .table
+        .as_ref()
+        .and_then(|t| hangar_core::decision_table::for_draft(t, "list-reply"))
+        .cloned()
+        .context("the demo's discussions decision table does not hold its roadmap reply")?;
+    let draft = hangar_core::model::Draft {
+        id: hangar_core::model::new_id(),
+        run_id: run.id.clone(),
+        automation_id: "discussions".into(),
+        action: "list-reply".into(),
+        target: None,
+        subject: Some(format!("Re: {title}")),
+        body: "Thanks for the three proposals. I would like to see the release dates side by side before we vote.".into(),
+        rationale: None,
+        policy: hangar_core::enums::Policy::Approve,
+        status: hangar_core::enums::DraftStatus::Pending,
+        outcome: Some(format!("Held by your decision table: “{}”", row.words)),
+        created_at: now + chrono::Duration::minutes(2),
+        decided_at: None,
+        send_at: None,
+        nothing_sent: false,
+        changed: vec![],
+        delivery: Some(hangar_core::model::DeliveryTarget { to: vec!["dev@lists.example.org".into()], ..Default::default() }),
+        shadow: false,
+        page: None,
+    };
+    engine.store().save_run(run).await?;
+    engine.store().save_draft(draft).await?;
     Ok(())
 }
 

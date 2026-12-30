@@ -1045,6 +1045,13 @@ impl<S: crate::Scope> Engine<S> {
                 hangar_core::enums::Policy::Approve => return self.wait_for_owner(d, actor, POLICY_CHANGED_APPROVE).await,
                 hangar_core::enums::Policy::Never => return self.refuse_auto(d, actor, POLICY_CHANGED_NEVER).await,
             }
+            // The owner's decision table, as it is now: a row that refuses it, or holds it for the owner.
+            if let Some(stop) = self.table_holds(&d).await {
+                return match stop.refusal() {
+                    Some(why) => self.refuse_auto(d, actor, &why).await,
+                    None => self.wait_for_owner(d, actor, stop.held()).await,
+                };
+            }
         }
         // The Inbox shows "not checked" to the owner; an automatic send has
         // nobody to see it, so it waits for the owner as if its policy were

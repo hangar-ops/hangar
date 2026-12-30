@@ -35,6 +35,14 @@ budget: { monthly_usd: 150 }           # USD this automation may spend per month
 limits:                                # past a soft limit a run is only marked; it stops at max_budget_usd and timeout_secs
   cost: { soft: 1.50 }
   time: { soft: 20m }
+decision_table:                        # my own rules for cases like these: they hold, refuse or tell, never send
+  - about: [storage, backends]
+    action: list-reply
+    outcome: hold
+    words: "Wait for the storage split to land before approving anything that builds on it."
+  - about: [scheduler]
+    outcome: tell
+    words: "Run the scheduler benchmarks and quote the numbers in the review."
 on_finding:
   - { when: a required check fails, then: "draft a request for changes, for approval, with the failing output, and a required item" }
   - { when: a missing licence header, then: a recommended item for the agent to open a follow-up PR }

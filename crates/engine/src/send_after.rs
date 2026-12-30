@@ -149,6 +149,9 @@ impl<S: crate::Scope> Engine<S> {
         if self.is_snoozed("draft", &d.id).await {
             return Can::No("you snoozed it".into());
         }
+        if let Some(stop) = self.table_holds(d).await {
+            return Can::No(format!("your decision table holds drafts like this ({})", stop.held()));
+        }
         // What the action is, whether or not an entry exists: a send nobody can take back, one the owner's own rules keep
         // from going unattended, one carried out by hand or only drafted.
         if let Some(a) = reg.action(&d.action) {

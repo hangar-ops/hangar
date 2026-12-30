@@ -3926,3 +3926,64 @@ async fn a_run_page_reads_back_the_owners_decisions_the_run_was_given() {
     assert_eq!((p["kind"].as_str(), p["words"].as_str()), (Some("noted"), Some("Check the KEYS file first")), "{detail}");
     assert_eq!(p["link"], format!("#/runs/{}", again.id));
 }
+
+#[tokio::test]
+async fn a_decision_table_row_is_added_from_a_decision_and_removed_with_the_exact_lines() {
+    let a = app();
+    let e = &a.engine;
+    let titled =
+        |t: &str| hangar_engine::runner::StartRun { title: Some(t.into()), ..hangar_engine::runner::StartRun::manual(Default::default()) };
+    let finish = |id: String| async move {
+        for _ in 0..3000 {
+            let r = e.store().get_run(&id).await.expect("run");
+            if r.status.is_terminal() && !e.is_active(&id) {
+                return r;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("run {id} did not finish");
+    };
+    a.exec.push_json(json!({ "summary": "ok", "outcome": "ok" }));
+    let first = finish(e.start_run("vote", titled("[VOTE] Release Lumen 3.1.4rc2")).await.expect("starts").id).await;
+    a.exec.push_json(json!({ "summary": "ok", "outcome": "ok" }));
+    let again = e.rerun(&first.id, vec![], Some("Check the KEYS file first".into()), None).await.expect("re-run");
+    finish(again.id.clone()).await;
+    a.exec.push_json(json!({ "summary": "ok", "outcome": "ok" }));
+    let next = finish(e.start_run("vote", titled("[VOTE] Release Lumen 3.2.0rc1")).await.expect("starts").id).await;
+    let source = format!("run:{}", again.id);
+
+    // The row Hangar makes from the decision, then the exact lines, then written with the hash.
+    let rule = a.get(&format!("/api/runs/{}/rule?source={}", next.id, source.replace(':', "%3A"))).await;
+    assert_eq!(
+        (rule["row"]["outcome"].as_str(), rule["row"]["words"].as_str()),
+        (Some("tell"), Some("Check the KEYS file first")),
+        "{rule}"
+    );
+    let row = rule["row"].clone();
+    let (s, dry) = a.send("POST", "/api/automations/vote/decision-table", Some(json!({ "row": row, "dry_run": true }))).await;
+    assert_eq!(s, StatusCode::OK, "{dry}");
+    assert!(dry["diff"].as_str().is_some_and(|d| d.contains("outcome: tell")), "{dry}");
+    let (s, done) = a.send("POST", "/api/automations/vote/decision-table", Some(json!({ "row": row, "hash": dry["hash"] }))).await;
+    assert!(s == StatusCode::OK && done["audit"].is_string(), "{done}");
+    assert_eq!(a.get(&format!("/api/runs/{}", next.id)).await["ruled"], json!([source]), "the run page says it is a rule now");
+    assert_eq!(a.get("/api/automations/vote").await["spec"]["decision_table"][0]["from"], json!(source));
+    // A hash from before is refused; the right one removes it.
+    let (s, _) =
+        a.send("POST", "/api/automations/vote/decision-table/remove", Some(json!({ "index": 0, "row": row, "hash": dry["hash"] }))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (_, dry) =
+        a.send("POST", "/api/automations/vote/decision-table/remove", Some(json!({ "index": 0, "row": row, "dry_run": true }))).await;
+    let (s, _) =
+        a.send("POST", "/api/automations/vote/decision-table/remove", Some(json!({ "index": 0, "row": row, "hash": dry["hash"] }))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(a.get("/api/automations/vote").await["spec"]["decision_table"].is_null());
+    // A row Hangar cannot match is refused, with why.
+    let (s, bad) = a
+        .send(
+            "POST",
+            "/api/automations/vote/decision-table",
+            Some(json!({ "row": { "about": ["The"], "outcome": "tell", "words": "x" }, "dry_run": true })),
+        )
+        .await;
+    assert!(s == StatusCode::UNPROCESSABLE_ENTITY || s == StatusCode::BAD_REQUEST, "{s} {bad}");
+}

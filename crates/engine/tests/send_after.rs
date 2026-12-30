@@ -561,6 +561,19 @@ async fn every_exclusion_waits_in_the_inbox() {
     run.case_id = Some("case-1".into());
     h.e.store().save_run(run).await.expect("run");
     waits(&h, &d, "flagged").await;
+    // A row of the owner's decision table that held its run's drafts.
+    let d = waiting(&h, "log", "Digest ready").await;
+    let mut run = h.e.store().get_run(&d.run_id).await.expect("run");
+    run.case_id = None;
+    run.context.table = Some(vec![hangar_core::decision_table::Row {
+        about: vec!["digest".into()],
+        action: Some("log".into()),
+        outcome: hangar_core::decision_table::Outcome::Hold,
+        words: "The digest waits for me this week.".into(),
+        from: None,
+    }]);
+    h.e.store().save_run(run).await.expect("run");
+    waits(&h, &d, "your decision table holds drafts like this").await;
     // A snoozed draft.
     let d = waiting(&h, "log", "Digest ready").await;
     h.e.snooze("draft", &d.id, hangar_engine::snooze::SnoozeFor::Preset("3h".into()), false).await.expect("snoozed");

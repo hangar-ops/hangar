@@ -1245,6 +1245,41 @@ await step("runs-precedents-none", async () => {
   await b.eval(`${precedentsCard}.scrollIntoView({ block: 'center' })`);
   await shoot("runs-precedents-none");
 });
+// The decision table: Make it a rule on a decision the run was given (the exact lines, kept up to date), the rows a
+// run was held to, the automation's card with Remove, and a reply it held in the Inbox.
+await step("runs-precedent-rule", async () => {
+  await go(`#/runs/${await runId(/week 52 release/)}`);
+  await b.until("!!document.querySelector('[data-rule]')");
+  await b.click("[data-rule]");
+  await b.until("document.querySelector('.dialog .diff')?.textContent.includes('decision_table:')");
+  await expect(() => b.eval("(() => { const d = document.querySelector('.dialog'); return d.textContent.includes('Make this decision a rule') && d.querySelector('[name=outcome]').value === 'tell' && d.querySelector('.diff').textContent.includes('outcome: tell') && d.querySelector('.diff').textContent.includes('Lead with the release'); })()"), "the row made from the note, and its exact lines");
+  await shoot("runs-precedent-rule");
+  await b.click('.dialog [data-act="no"]');
+});
+await step("runs-decision-table-applied", async () => {
+  await go(`#/runs/${await runId(/Split the storage backends/)}`);
+  const applied = "[...document.querySelectorAll('.card')].find((c) => c.textContent.includes('Your decision table, applied'))";
+  await expect(() => b.eval(`(() => { const c = ${applied}; return !!c && c.textContent.includes('holds it for you') && c.textContent.includes('storage'); })()`), "the row it was held to");
+  await b.eval(`${applied}.scrollIntoView({ block: 'center' })`);
+  await shoot("runs-decision-table-applied");
+});
+await step("automations-decision-table", async () => {
+  await go("#/automations/pr-review");
+  const table = "[...document.querySelectorAll('.card')].find((c) => c.querySelector('.h')?.textContent.includes('Decision table'))";
+  await expect(() => b.eval(`(() => { const c = ${table}; return !!c && c.querySelectorAll('[data-dt=remove]').length === 2 && c.textContent.includes('tells the run'); })()`), "the two rows of its table");
+  await b.eval(`${table}.scrollIntoView({ block: 'center' })`);
+  await shoot("automations-decision-table");
+  await b.click("[data-dt=remove]");
+  await b.until("document.querySelector('.dialog')?.textContent.includes('Remove this row')");
+  await expect(() => b.eval("document.querySelector('.dialog .diff')?.textContent.includes('about: [storage, backends]')"), "the exact lines that go");
+  await shoot("automations-decision-table-remove");
+  await b.click('.dialog [data-act="no"]');
+});
+await step("inbox-table-held", async () => {
+  await go(`#/inbox/${await draftId(/2027 roadmap/)}`);
+  await expect(() => b.eval("document.body.textContent.includes('Waiting for you: your decision table holds drafts like this.') && document.body.textContent.includes('it is not settled yet')"), "why it waits, in the owner's words");
+  await shoot("inbox-table-held");
+});
 // #40 WEB-F05: a long finished transcript is paged through, not cut at the
 // server's first page; past the viewer's cap it says it was cut.
 const longTranscript = async (re, count) => {

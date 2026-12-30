@@ -39,6 +39,7 @@ pub mod clock;
 pub mod compose;
 mod context;
 pub mod contract_tune;
+pub mod decision_table;
 pub mod definitions;
 pub mod deliver;
 pub mod derive;

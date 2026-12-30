@@ -262,6 +262,10 @@ pub struct RunContext {
     /// (an older run, an eval). Their words are in the run's saved prompt, like the rest of it, never here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precedents: Option<Vec<String>>,
+    /// The rows of its automation's decision table that applied to its case when it started (`crate::decision_table`),
+    /// as they were: what it was told and held to. `None` for a run from before the table, or that none applied to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<Vec<crate::decision_table::Row>>,
 }
 
 /// The earlier run a reused answer came from.

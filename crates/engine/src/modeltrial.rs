@@ -418,6 +418,7 @@ impl Engine {
                 max_budget_usd: Some(self.eval_cap(&self.registry(), &real.automation_id).0),
                 // The owner's decisions its real run was given, so the two compare on the same prompt.
                 precedents: real.context.precedents.clone(),
+                table: real.context.table.clone(),
                 ..RunContext::default()
             },
         };

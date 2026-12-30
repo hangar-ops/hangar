@@ -38,6 +38,9 @@ on_finding:
   - { when: nothing worth raising, then: Propose no draft; say so in the summary. }
   - { when: a correctness problem, then: Add a required action item for yourself to double-check it before approving the draft. }
 lifecycle: single  # each review run is its own piece of work
+# Your own rules for some cases: every word must be in the case; they only hold, refuse or tell. For example:
+# decision_table:
+#   - { about: [release, notes], action: github-comment, outcome: hold, words: "Release notes wait for me." }
 # What Hangar may suggest for it (all, by default). For example:
 # analyse: { skip: [trigger.schedule, executor.model], min_signals: 5 }
 # analyse: { auto: low }   # apply its own guideline rules once every eval passes with them

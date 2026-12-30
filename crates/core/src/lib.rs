@@ -27,6 +27,7 @@ pub mod compat;
 pub mod compose;
 pub mod contract;
 pub mod contract_tune;
+pub mod decision_table;
 pub mod deffix;
 pub mod endings;
 pub mod enums;

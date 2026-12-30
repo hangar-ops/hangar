@@ -95,6 +95,10 @@ never from memory: run `hangar docs automation` (and `hangar docs home`,
   (`runbook: runbook.md`) or a skill.
 - `on_finding`: one rule per kind of outcome (`when` → `then`), saying which
   item (priority, owner) or which draft to propose.
+- `decision_table`: the owner's own rules for some cases (`about` words that
+  must all be in the case, `outcome: hold | never | tell`, their `words`).
+  Write a row only when the person states such a rule; never to widen what
+  the automation may do (a row can only hold, refuse or tell).
 - `health`: a check for anything the run cannot work without (a login, a
   service), with a `remedy` that is a command when it can be.
 - Link `skills`, `knowledge`, `guidelines` by id; local ones (in the

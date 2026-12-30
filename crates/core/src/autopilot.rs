@@ -363,7 +363,7 @@ fn continues(line: &str) -> bool {
 }
 
 /// Where the `autopilot:` block runs: its first line and the line after its last.
-fn block(lines: &[String], key: &str) -> Option<(usize, usize)> {
+pub(crate) fn block(lines: &[String], key: &str) -> Option<(usize, usize)> {
     let start = lines.iter().position(|l| l.strip_prefix(key).is_some_and(|r| r.starts_with(':')))?;
     let mut end = start + 1;
     while end < lines.len() && continues(&lines[end]) {
@@ -385,7 +385,7 @@ pub(crate) fn indent_problem(lines: &[String], start: usize, end: usize, key: &s
         .then(|| format!("`{key}:` is indented in a way Hangar does not edit (its entries start two spaces in): write the entry by hand"))
 }
 
-fn join(lines: &[String], had_newline: bool) -> String {
+pub(crate) fn join(lines: &[String], had_newline: bool) -> String {
     let mut out = lines.join("\n");
     if had_newline {
         out.push('\n');

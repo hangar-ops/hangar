@@ -189,7 +189,12 @@ impl<S: crate::Scope> Engine<S> {
         };
         // Only a real run reaches here, so `None` is a read that failed: what it would be given is unknown, no key.
         let given = self.precedents_for(run, case.as_ref()).await?;
-        let task = task_for_key(&r, run, crate::prompt::precedents_section(&given).as_deref());
+        // And the decision table's rows for this case, after them, as the run is told them.
+        let told = [crate::prompt::precedents_section(&given), crate::decision_table::table_section(&self.table_now(run, case.as_ref()))]
+            .into_iter()
+            .flatten()
+            .collect::<String>();
+        let task = task_for_key(&r, run, (!told.is_empty()).then_some(told.as_str()));
         let knowledge = self.knowledge_now(&r)?;
         let print = match self.autopilot_print_now(&run.automation_id).await.ok()? {
             crate::autopilot::PrintNow::Print(p) => p,

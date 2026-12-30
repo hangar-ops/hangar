@@ -70,6 +70,10 @@ pub struct AutomationSpec {
     /// delay unless the owner stops it. The policy stays `approve`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub send_after: BTreeMap<String, crate::send_after::SendAfterSpec>,
+    /// The owner's own rules for cases like these (`crate::decision_table`): hold a draft, never propose one, or tell
+    /// the run. They only ever restrict.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decision_table: Vec<crate::decision_table::Row>,
     /// What to do for each kind of finding.
     #[serde(default)]
     pub on_finding: Vec<FindingRule>,
@@ -190,6 +194,7 @@ impl AutomationSpec {
                 p.push(format!("send_after `{action}`: the action's policy must be approve (a delayed send is a step before auto)"));
             }
         }
+        p.extend(crate::decision_table::validate(&self.decision_table));
         self.trigger.validate(&mut p);
         if let Some(e) = &self.executor {
             e.validate(&mut p);

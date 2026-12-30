@@ -96,6 +96,8 @@ pub struct RunDetail {
     auto_retry: Option<hangar_engine::autoretry::AutoRetryView>,
     /// The owner's earlier decisions it was given, read again from where they live.
     precedents: Vec<hangar_core::precedent::Precedent>,
+    /// Which of those are rows of its automation's decision table now (their sources).
+    ruled: Vec<String>,
 }
 
 pub async fn detail(State(e): State<Engine>, Path(id): Path<String>) -> ApiResult<RunDetail> {
@@ -124,10 +126,19 @@ pub async fn detail(State(e): State<Engine>, Path(id): Path<String>) -> ApiResul
     let seen = e.seen_of(hangar_engine::seen::Subject::Run(&id)).await?;
     let auto_retry = e.auto_retry_view(&run).await?;
     let precedents = e.precedents_given(&run).await;
+    let ruled = e
+        .registry()
+        .automations
+        .get(&run.automation_id)
+        .map(|a| {
+            a.spec.decision_table.iter().filter_map(|r| r.from.clone()).filter(|f| precedents.iter().any(|p| &p.source == f)).collect()
+        })
+        .unwrap_or_default();
     Ok(Json(RunDetail {
         seen,
         auto_retry,
         precedents,
+        ruled,
         active: e.is_active(&id),
         waiting_for: e.run_waiting_for(&id),
         run,
