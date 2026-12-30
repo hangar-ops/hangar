@@ -18,8 +18,17 @@ function listPane(show, sel, runs = RUNS) {
   const rows = runs.filter(PICK[show]);
   return html`<div class="list-top">${tabs(FILTERS.map(([l, k]) => [l, null, k]), show, "", { hrefFor: () => "#" })}</div>
     <div class="rows">${rows.length ? rows.map((r) => row(runRing(r.status), html`<a href="#">${r.title}</a>`, r.age,
-      meta([r.waitingVerify ? html`<span class="warn">waiting for Verify safety</span>` : label(r.status), r.auto, label(r.trigger), r.retry ? retryTag(r.retry) : "", r.tripped ? html`<span class="bad">possible injection</span>` : !["queued", "running"].includes(r.status) && r.closure !== "closed" ? label(r.closure) : ""]), { on: r.id === sel, id: r.id })) : empty("No runs here.", "Start one from an automation's page.", { icon: "runs" })}</div>`;
+      meta([r.waitingVerify ? html`<span class="warn">waiting for Verify safety</span>` : label(r.status), r.auto, label(r.trigger), r.retry ? retryTag(r.retry) : "", r.reused ? html`<span class="info">earlier answer · $0</span>` : "", r.tripped ? html`<span class="bad">possible injection</span>` : !["queued", "running"].includes(r.status) && r.closure !== "closed" ? label(r.closure) : ""]), { on: r.id === sel, id: r.id })) : empty("No runs here.", "Start one from an automation's page.", { icon: "runs" })}</div>`;
 }
+
+/** Answer reuse: a manual question asked again while nothing the first run could read has changed. */
+const ASKED = "Ask the docs: How long is the sign-in code valid?";
+const REUSE = [
+  { id: "a2", status: "succeeded", closure: "closed", title: ASKED, auto: "ask-docs", trigger: "manual", age: "1m", reused: { from: "a1", ago: "16m", cost: "$0.06" } },
+  { id: "a1", status: "succeeded", closure: "closed", title: ASKED, auto: "ask-docs", trigger: "manual", age: "17m" },
+  ...RUNS.slice(1, 5),
+];
+const ANSWER = html`<div class="md"><p>The one-time sign-in code is valid for <b>30 seconds</b>. Hangar writes it to <code>state/auth-code</code> under the home, readable only by you, and replaces it on each new sign-in.</p><p>Sources: <code>docs/architecture.md</code> (Signing in), <code>crates/engine/src/authority.rs</code>.</p></div>`;
 
 /** #73 automatic retries: the run's place in its chain, as the list and the page say it. */
 const retryTag = (x) => (x.attempt > 0 ? html`<span class="info">retried automatically (${x.attempt} of ${x.of})</span>` : x.next ? html`<span class="info">retrying at ${x.next}</span>` : x.why ? html`<span class="muted">not retried</span>` : html`<span class="muted">retried automatically</span>`);
@@ -180,7 +189,10 @@ function runDetail(r, opts = {}) {
   const agy = r.auto === "docs-links";
   const tool = codex ? "Codex · gpt-5.5" : agy ? "Antigravity · gemini-3.5-flash" : r.auto === "example-script" ? "script" : "Claude Code · opus";
   const usage = codex ? "62.7k tokens" : agy ? "9.2k tokens" : active ? "$0.92 so far" : "$1.84";
-  const facts = [lnk(r.auto, "#"), `${label(r.trigger)} run`, tool, `started ${r.age} ago`, r.waitingVerify ? "waiting for Verify safety" : active ? "running for 14m 02s" : r.status === "blocked" ? "did not start" : "took 6m 41s", r.status === "blocked" || r.waitingVerify ? "" : usage];
+  const facts = r.reused
+    ? [lnk(r.auto, "#"), `${label(r.trigger)} run`, `started ${r.age} ago`, "answered in 0.2 s", "$0, no AI tool ran"]
+    : [lnk(r.auto, "#"), `${label(r.trigger)} run`, tool, `started ${r.age} ago`, r.waitingVerify ? "waiting for Verify safety" : active ? "running for 14m 02s" : r.status === "blocked" ? "did not start" : "took 6m 41s", r.status === "blocked" || r.waitingVerify ? "" : usage];
+  if (r.reused) return reusedDetail(r, facts, opts);
   const items = r.tripped ? [[pri("required"), lnk("Check run [DISCUSS] Rename the default queue for possible prompt injection", "#"), own("me"), itemStatus(released ? "done" : "open")]]
     : r.id === "r2"
     ? [[pri("recommended"), lnk("Reply on the legacy plugin deprecation thread", "#"), own("me"), itemStatus("open")], [pri("optional"), lnk("Review: deny rule blocked gh pr checkout", "#"), own("me"), itemStatus("open")]]
@@ -229,6 +241,19 @@ function runDetail(r, opts = {}) {
     ${card({ icon: "terminal", title: "Transcript", aside: active ? "live" : "", body: r.status === "blocked" ? html`<div class="empty-line">The run never started, so there is no transcript.</div>` : tx([...(active ? TX_RUNNING : r.status === "failed" ? [...TX_DONE.slice(0, 5), ["done", "err", "error_max_budget_usd · 48 turns · $6.00", false]] : TX_DONE), ...(transcript === "loading" ? [["…", "", "Loading more lines…", false]] : transcript === "cut" ? [["cut", "err", "Showing the first 20,000 lines. The rest is in transcript.jsonl in this run's folder.", false]] : [])]) })}`;
 }
 
+/** A run answered with an earlier run's answer: what it reused, why that was safe, and how to ask again. */
+function reusedDetail(r, facts, opts) {
+  const x = r.reused;
+  return html`
+    ${dhead(html`${runPill(r.status)}${closurePill(r.closure)}${pill("earlier answer", "info")}`, btn("Run fresh", { icon: "refresh" }), { href: "#", label: "Runs" })}
+    ${head(r.title, facts)}
+    ${alert("Answered with an earlier run's answer.", html`${lnk(`The run ${x.ago} ago`, "#")} was asked the same, and nothing it could read has changed since: the same sections in lumen-docs, the same automation, skills and guidelines, and the same Claude Code and Hangar. So Hangar gave its answer again instead of asking Claude Code, which cost ${x.cost} that time. ${opts.fresh ? "" : "Run fresh asks again."}`, "info")}
+    ${card({ icon: "info", title: "Summary", aside: html`from ${lnk("the earlier run", "#")}`, body: ANSWER })}
+    ${card({ icon: "todo", title: "Action items", body: html`<div class="empty-line">No action items.</div>` })}
+    ${card({ title: "Inputs and event", body: html`<div class="pad">${code(JSON.stringify({ inputs: { question: "How long is the sign-in code valid?" } }, null, 2), { lang: "json" })}</div>` })}
+    ${card({ icon: "terminal", title: "Transcript", body: html`<div class="empty-line">No AI tool ran for this run. ${lnk("The earlier run", "#")} has the transcript the answer came from.</div>` })}`;
+}
+
 function page(show, sel, opts = {}) {
   const r = (opts.runs || RUNS).find((x) => x.id === sel);
   top(r ? ["Work", "Runs", r.title] : ["Work", "Runs"]);
@@ -268,6 +293,9 @@ view("runs", {
     "retry-not-retried": { label: "A run that may have acted is never retried on its own, and says why (#73)", sel: true, covers: ["the twin eligibility rule", "auto_retry.why_not"], render: () => page("failed", "t4", { runs: CHAIN.acted, retry: "acted" }) },
     "retry-gave-way": { label: "The automation's next run started: the retry gave way (#73)", sel: true, covers: ["one run at a time", "the failure announced when nothing retries it"], render: () => page("failed", "t5", { runs: CHAIN.gave, retry: "gave" }) },
     "retry-list": { label: "The list: where each run stands in its chain (#73)", covers: ["retried automatically (n of 2)", "retrying at", "not retried"], render: () => page("all", "", { runs: [...CHAIN.running, ...CHAIN.acted, ...CHAIN.gave] }) },
+    reused: { label: "Asked again while nothing changed: the earlier answer, at no cost", sel: true, covers: ["Run.context.reused_from", "the same question, definition, tool and knowledge", "Run fresh", "no transcript, no prompt"], render: () => page("all", "a2", { runs: REUSE }) },
+    "reused-list": { label: "The list: a reused answer says so, and costs $0", covers: ["earlier answer · $0 in the meta"], render: () => page("all", "", { runs: REUSE }) },
+    "run-fresh": { label: "Run fresh: the same question asked again, without the earlier answer", sel: true, covers: ["POST /automations/:id/runs {inputs, fresh: true}", "hangar run --fresh"], render: () => { page("all", "a2", { runs: REUSE, fresh: true }); toasts([["Asking again: this run does not reuse an earlier answer", "ok", "Watch it"]]); } },
     failed: { label: "Failed", sel: true, covers: ["error", "investigate item", "Retry"], render: () => page("failed", "r4") },
     "waiting-verify": { label: "Waiting for Verify safety: a new tool version is being checked (#42)", sel: true, covers: ["Run.status queued + waiting_for verify", "45 minute bound", "starts when the check passes"], render: () => page("active", "r11") },
     "blocked-verify": { label: "Blocked: the automatic Verify safety failed (#42)", sel: true, covers: ["usual reason", "one Inbox row, not one per run"], render: () => page("failed", "r3", { verifyBlocked: true }) },

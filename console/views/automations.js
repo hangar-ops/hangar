@@ -919,6 +919,7 @@ view("automations", {
     },
     "run-dialog": { label: "Run with inputs", sel: true, covers: ["POST /automations/:id/runs"], render: () => { page("example-script"); dialog("Run Example script", html`<div class="form one" style="padding:0">${field("topic", input("hangar", { ph: "What to write about" }), { help: "What to write about" })}</div>`, dialogActions("Run", { icon: "play" }), { icon: "play" }); } },
     started: { label: "Run started", sel: true, render: () => { page("pr-review"); toasts([["Run started", "ok", "Watch it"]]); } },
+    "answered-earlier": { label: "A question asked again while nothing changed: answered at once", sel: true, covers: ["the run finishes before the toast", "Open, not Watch it"], render: () => { page("example-script"); toasts([["Answered with an earlier run's answer: nothing it could read has changed", "ok", "Open"]]); } },
     empty: { label: "No automations", badges: { automations: 0, health: 0 }, render: () => page("", { autos: [] }) },
     loading: { label: "Loading", sel: true, render: () => { top(["Build", "Automations"]); const { list, detail } = layout("split", { sel: true }); list(html`<div class="rows">${skelRows(4)}</div>`); detail(skelDetail(4)); } },
   },
