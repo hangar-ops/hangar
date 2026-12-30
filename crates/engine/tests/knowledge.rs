@@ -606,7 +606,8 @@ async fn a_documents_name_is_in_the_derive_prompts_fence_not_above_it() {
 
 #[tokio::test]
 async fn derive_waits_on_the_homes_cap_and_refuses_what_it_cannot_do() {
-    let h = harness("lookup");
+    // Its calls wait for the test, so the second job below really comes while the first runs.
+    let h = harness_exec("lookup", hangar_engine::Clock::system(), ScriptedExecutor::holding());
     let (r, n) = (h.home.path(), h.notes.path());
     write(r, "hangar.yaml", "notifications: false\nclaude_binary: sh\nbudget: { monthly_usd: 0.005 }\n");
     write(r, "knowledge/notes/knowledge.yaml", &derive_yaml(n, "Five lines.", 1.0));
@@ -614,11 +615,22 @@ async fn derive_waits_on_the_homes_cap_and_refuses_what_it_cannot_do() {
     e.reload();
     assert!(e.derived("notes").expect("view").blocked.as_deref().is_some_and(|b| b.contains("not indexed")));
     e.index_pack("notes").await.expect("indexed");
-    // Two jobs at once: one runs, the other is refused.
+    // Two jobs at once: one runs, the other is refused while it does.
     h.exec.push(answer("one", 0.01));
-    let (a, b) = tokio::join!(e.derive_pack("notes", true), e.derive_pack("notes", true));
-    assert!(matches!((&a, &b), (Ok(_), Err(EngineError::Conflict(_))) | (Err(EngineError::Conflict(_)), Ok(_))), "{a:?} {b:?}");
-    let done = a.or(b).expect("one ran");
+    let first = {
+        let e = e.clone();
+        tokio::spawn(async move { e.derive_pack("notes", true).await })
+    };
+    for _ in 0..3000 {
+        if !h.exec.requests().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let second = e.derive_pack("notes", true).await;
+    assert!(matches!(second, Err(EngineError::Conflict(_))), "{second:?}");
+    h.exec.release();
+    let done = first.await.expect("joined").expect("one ran");
     // The first call spent past the home's month: the rest wait, never fail.
     assert_eq!((done.made, done.waiting, done.failed), (1, 1, 0), "{done:?}");
     let again = e.derive_pack("notes", true).await.expect("still waits");
@@ -636,6 +648,7 @@ async fn derive_waits_on_the_homes_cap_and_refuses_what_it_cannot_do() {
     tokio::time::sleep(Duration::from_millis(2100)).await;
     e.index_pack("notes").await.expect("reindexed");
     h.exec.push(answer("   ", 0.0));
+    h.exec.release();
     let empty = e.derive_pack("notes", true).await.expect("ran");
     assert!(empty.failed >= 1, "{empty:?}");
     // A pack it may no longer index cannot be derived; a pack without derive neither.
