@@ -242,7 +242,7 @@ function voteDetail(opts = {}) {
         ${opts.events ? eventsCard() : ""}
         ${fold("Runbook", "runbook.md", html`<div class="md"><h2>Before approving</h2><ul><li>Only approve what was checked on this machine.</li><li>Merging is for maintainers; mine is review only.</li></ul></div>`, !!opts.runbook)}
         ${card({ icon: "alert", title: "When it finds something", body: tbl(["When", "Then"], [["a required check fails", "draft a request for changes for approval with the failing output, and a required item"], ["a licence or NOTICE gap", "a recommended item for Claude to open a follow-up PR"], ["something only I can judge", "a required item for me, with how to check it"]]) })}
-        ${opts.table ? decisionTableCard(opts.table) : ""}
+        ${opts.table ? decisionTableCard(opts.table, { check: opts.check }) : ""}
         ${opts.gaps ? gapsCard(opts.gaps) : ""}
         ${opts.steps ? stepsCard(opts.steps) : ""}
         ${opts.drops ? dropsCard(opts.drops) : ""}
@@ -776,7 +776,7 @@ const DT_ROWS = [
   ["never", ["licence", "headers"], "review-comment", "RAT runs in CI already; do not ask for it again.", "an item you dropped · 3 weeks ago"],
   ["tell", ["tarball"], "", "Count the files in the source tarball against the signed list.", "a re-run's note · 1 month ago"],
 ];
-function decisionTableCard(mode = "rows") {
+function decisionTableCard(mode = "rows", opts = {}) {
   const rows = mode === "empty" ? [] : DT_ROWS;
   const body = rows.length
     ? tbl(["Rule", ""], rows.map(([o, about, action, words, from]) => [
@@ -784,8 +784,26 @@ function decisionTableCard(mode = "rows") {
       btn("Remove", { cls: "sm", icon: "x" }),
     ]))
     : html`<div class="empty-line">No rows yet. On a run's “Your earlier decisions it was given”, Make it a rule turns one of your decisions into a row here.</div>`;
-  return card({ icon: "check", title: "Decision table", tag: rows.length || "", body,
-    note: html`Your own decisions, kept as rules in <span class="mono">automation.yaml</span> under <span class="mono">decision_table</span>. A row applies when every one of its words is in the case (its title, inputs, event or case). It only ever restricts: it holds a draft for you, keeps one from being proposed, or tells the run what it must do. When rows disagree, never proposed wins, then held.` });
+  return html`${card({ icon: "check", title: "Decision table", tag: rows.length || "", body,
+    note: html`Your own decisions, kept as rules in <span class="mono">automation.yaml</span> under <span class="mono">decision_table</span>. A row applies when every one of its words is in the case (its title, inputs, event or case). It only ever restricts: it holds a draft for you, keeps one from being proposed, or tells the run what it must do. When rows disagree, never proposed wins, then held.` })}${opts.check ? draftCheckCard(opts.check) : ""}`;
+}
+
+// Draft check (opt-in): before a draft reaches you, one AI call per run reads its drafts beside these rows and the
+// earlier decisions the run was given, and holds any that may go against one. It only restricts, and it costs a call.
+function draftCheckCard(mode) {
+  const on = mode !== "off";
+  return card({ icon: "shield", title: "Draft check", aside: on ? "on" : "off",
+    right: on ? btn("Turn off…", { cls: "sm", kind: "quiet" }) : btn("Turn on…", { cls: "sm" }),
+    body: on
+      ? grid(3, [kv("This month", "14 runs checked", "2 drafts held for you · none unchecked"), kv("Cost", "$0.06", "Claude Code (haiku) · in Spend as draft check"), kv("Last held", lnk("Re: [VOTE] Release Lumen 3.2.0rc1", "#"), "2 days ago")])
+      : html`<div class="pad"><div>A row holds only drafts whose case has every one of its words. The draft check also reads what each draft says beside these rows and the earlier decisions its run was given, and holds one that may go against them.</div><div class="muted">One AI call per run with drafts, on Claude Code (haiku), with no tools: about $0.004 a run.</div></div>`,
+    note: on ? html`A draft it flags waits for you, whatever its policy, with the rule and the reason. It can miss: the rows above and your permissions stay the limits. Set by <span class="mono">draft_check: on</span> in <span class="mono">automation.yaml</span>.` : "" });
+}
+function draftCheckDialog() {
+  dialog("Check Lumen pull-request review's drafts before they reach you?", html`<div class="stack"><div>Hangar adds this line to <span class="mono">automations/pr-review/automation.yaml</span>:</div>${diff([["+", "draft_check: on"]])}
+    <div>From its next run, each run with drafts makes one more AI call on Claude Code (haiku), with no tools: about $0.004 a run, about $0.06 a month at this automation's pace. It is counted in Spend as <b>draft check</b>.</div>
+    <div class="muted">A draft it flags waits for you, even when its policy is auto or send-unless-you-stop-it. A check that cannot run holds that run's automatic drafts the same way. It never sends, refuses or changes a draft, and it does not switch autopilot back.</div></div>`,
+    dialogActions("Turn on", { icon: "check" }), { icon: "check" });
 }
 
 function page(sel, opts = {}) {
@@ -841,6 +859,9 @@ view("automations", {
     shadow: { label: "Shadow mode: auto drafts wait for you", sel: true, covers: ["shadow: 5", "2 of 5 confirmed runs", "pill in the header"], render: () => page("pr-review", { shadow: true }) },
     learning: { label: "Learning: what it learned from your decisions", sel: true, tall: true, covers: ["GET /automations/:id/learning", "approved-as-written rate with its count", "proposal history", "Revert (POST /proposals/:id/revert)"], render: () => page("pr-review") },
     "decision-table": { label: "Decision table: your decisions kept as rules (hold, never proposed, tell the run)", sel: true, tall: true, covers: ["automation.yaml decision_table", "every word must be in the case", "only restricts", "never > hold > tell"], render: () => page("pr-review", { table: "rows" }) },
+    "draft-check-off": { label: "Draft check off: what it would add, and what it costs", sel: true, tall: true, covers: ["automation.yaml draft_check (off by default)", "one AI call per run with drafts", "cost before turning on"], render: () => page("pr-review", { table: "rows", check: "off" }) },
+    "draft-check-turn-on": { label: "Turning the draft check on: the exact line and the cost first", sel: true, tall: true, covers: ["POST /automations/:id/draft-check {dry_run}", "hash, compare-and-set, audited", "Spend: draft check"], render: () => { page("pr-review", { table: "rows", check: "off" }); draftCheckDialog(); } },
+    "draft-check-on": { label: "Draft check on: runs checked, drafts held, its cost this month", sel: true, tall: true, covers: ["draft_check: on", "only restricts", "not in the autopilot print"], render: () => page("pr-review", { table: "rows", check: "on" }) },
     "decision-table-empty": { label: "Decision table: no rows yet, and where they come from", sel: true, covers: ["Make it a rule on a run's precedents"], render: () => page("pr-review", { table: "empty" }) },
     "decision-table-remove": { label: "Removing a row: the exact lines first", sel: true, tall: true, covers: ["DELETE /automations/:id/decision-table {dry_run}", "hash, compare-and-set, audited", "only those lines"], render: () => { page("pr-review", { table: "rows" }); dialog("Remove this row from Lumen pull-request review's decision table?", html`<div>Hangar removes these lines from <span class="mono">automations/pr-review/automation.yaml</span>:</div>${diff([["-", "  - about: [licence, headers]"], ["-", "    action: review-comment"], ["-", "    outcome: never"], ["-", "    words: \"RAT runs in CI already; do not ask for it again.\""]])}<div class="muted">Runs started after this are no longer held to it. The decision it came from is still yours, and can be given to a run as a precedent.</div>`, dialogActions("Remove", { icon: "x" }), { icon: "check" }); } },
     "learning-paused": { label: "Learning paused after two rejected proposals", sel: true, tall: true, covers: ["Propose again (POST /automations/:id/learn)"], render: () => page("pr-review", { learning: "paused" }) },
