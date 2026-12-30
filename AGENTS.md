@@ -84,7 +84,7 @@ CI runs every job on every push (`.github/workflows/ci.yml`), on Linux (plus a m
 
 ## Commits and GitHub
 
-- Never commit secrets or personal information; the `personal-info` hook reads its patterns from outside the repo. Sample data uses neutral names and paths.
+- Never commit secrets or personal information; the `personal-info` hook reads its patterns from outside the repo, and where they exist it also requires a GitHub noreply author and committer email. CI checks every push to main the same way against the `PERSONAL_PATTERNS` repository secret (`scripts/check-pushed-identities.sh`). Sample data uses neutral names and paths.
 - How this machine's owner commits and pushes (who commits, which account) is in `AGENTS.local.md`, which is not in the repo: read it when it exists. Without it, ask before committing or pushing.
 
 ## Self-learning
