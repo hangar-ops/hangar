@@ -1040,7 +1040,7 @@ pub fn prefetch(spec_path: &Path, words: &str, now: chrono::DateTime<chrono::Utc
     let spec: LookupSpec = serde_json::from_slice(&std::fs::read(spec_path).ok()?).ok()?;
     let ix = KnowledgeIndex::open_read_only(&spec.db).ok()?;
     let wanted: Vec<String> = spec.packs.iter().map(|p| p.id.clone()).collect();
-    let found = search_text(&spec, &ix, words, &wanted, PREFETCH, false).ok()?;
+    let found = search_text(&spec, &ix, words, &wanted, PREFETCH, Search::Prefetch).ok()?;
     use sha2::Digest as _;
     let entry = Lookup {
         at: now,
@@ -1087,6 +1087,13 @@ fn one_line(s: &str) -> String {
     if flat.chars().count() > 80 { format!("{}…", flat.chars().take(80).collect::<String>()) } else { flat }
 }
 
+/// Who searches: the run, through `knowledge_search`, or Hangar for its input before it starts ([`prefetch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Search {
+    Tool,
+    Prefetch,
+}
+
 /// What a search found, as the tool answers it.
 pub(crate) struct SearchAnswer {
     pub text: String,
@@ -1098,14 +1105,15 @@ pub(crate) struct SearchAnswer {
 /// Search `wanted` packs for `q` the way `knowledge_search` does, and write the answer: every word first, and when no
 /// section has them all, the sections with the most of them, rarer words weighing more (measured 2026-12-29: a third of
 /// a lookup run's searches came back empty and were asked again in fewer words). A miss is still a miss for the
-/// knowledge gaps when `gaps` (`gaps.rs` checks it again with every word), whatever the fallback finds.
+/// knowledge gaps when `how` is [`Search::Tool`] (`gaps.rs` checks it again with every word), whatever the fallback
+/// finds. [`Search::Prefetch`] fills what every word leaves of `limit` with the closest sections, and notes no gap.
 pub(crate) fn search_text(
     spec: &LookupSpec,
     ix: &KnowledgeIndex,
     q: &str,
     wanted: &[String],
     limit: usize,
-    gaps: bool,
+    how: Search,
 ) -> std::result::Result<SearchAnswer, String> {
     let pack = |id: &str| spec.packs.iter().find(|p| p.id == id);
     let Some(fts) = core::fts_query(q) else {
@@ -1113,14 +1121,29 @@ pub(crate) fn search_text(
     };
     let mut hits = ix.search(&fts, wanted, limit).map_err(|e| e.to_string())?;
     let mut partial = false;
-    if hits.is_empty() {
-        if gaps {
-            note_miss(spec, ix, q, wanted);
-        }
-        if let Some(any) = core::fts_query_any(q) {
-            hits = ix.search(&any, wanted, limit).map_err(|e| e.to_string())?;
-            partial = !hits.is_empty();
-        }
+    if hits.is_empty() && how == Search::Tool {
+        note_miss(spec, ix, q, wanted);
+    }
+    // A question asked in a sentence rarely has every word in one section: the tool falls back when none has, and a
+    // prefetch fills what is left (measured: on 30 questions, 14 prefetches found fewer than 5 with every word).
+    let fill = match how {
+        Search::Tool => hits.is_empty(),
+        Search::Prefetch => hits.len() < limit,
+    };
+    if fill && let Some(any) = core::fts_query_any(q) {
+        let more = ix.search(&any, wanted, limit).map_err(|e| e.to_string())?;
+        partial = hits.is_empty() && !more.is_empty();
+        let mut seen: HashSet<(String, String)> = hits.iter().map(|h| (h.pack.clone(), h.key.clone())).collect();
+        hits.extend(more.into_iter().filter(|h| seen.insert((h.pack.clone(), h.key.clone()))));
+        // Each list kept at most `HITS_PER_DOC` from one document; together they still do.
+        let mut per_doc: HashMap<(String, String), usize> = HashMap::new();
+        hits.retain(|h| {
+            let doc = h.key.split('#').next().unwrap_or(&h.key).to_string();
+            let n = per_doc.entry((h.pack.clone(), doc)).or_default();
+            *n += 1;
+            *n <= hangar_store::HITS_PER_DOC
+        });
+        hits.truncate(limit);
     }
     if hits.is_empty() {
         return Ok(SearchAnswer {
@@ -1178,7 +1201,7 @@ pub fn call(spec: &LookupSpec, ix: &KnowledgeIndex, name: &str, args: &serde_jso
                 None => spec.packs.iter().map(|p| p.id.clone()).collect(),
             };
             let limit = args.get("limit").and_then(Value::as_u64).map_or(10, |l| l.clamp(1, 20)) as usize;
-            let found = search_text(spec, ix, &q, &wanted, limit, true)?;
+            let found = search_text(spec, ix, &q, &wanted, limit, Search::Tool)?;
             entry.results = found.results;
             entry.partial = found.partial;
             Ok(found.text)
