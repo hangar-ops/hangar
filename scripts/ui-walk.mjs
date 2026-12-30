@@ -1286,7 +1286,7 @@ await step("inbox-table-held", async () => {
 await step("automations-draft-check", async () => {
   await go("#/automations/pr-review");
   const c = "[...document.querySelectorAll('.card')].find((c) => c.querySelector('.h')?.textContent.includes('Draft check'))";
-  await expect(() => b.eval(`(() => { const x = ${c}; return !!x && x.textContent.includes('on') && x.textContent.includes('in Spend as draft checks') && x.textContent.includes('[PR #418]'); })()`), "on, and the review it held");
+  await expect(() => b.eval(`(() => { const x = ${c}; return !!x && x.textContent.includes('on') && x.textContent.includes('in Spend as draft checks') && x.textContent.includes('[PR #418]') && x.textContent.includes('1 of 1') && x.textContent.includes('Your rule it flagged drafts by'); })()`), "on, the review it held, and your decision on an earlier flag");
   await b.eval(`${c}.scrollIntoView({ block: 'center' })`);
   await shoot("automations-draft-check");
   await b.click("[data-dc=off]");

@@ -103,6 +103,69 @@ impl DraftCheck {
     }
 }
 
+/// How far back the owner's decisions on its flags are counted.
+pub const RECORD_DAYS: i64 = 90;
+/// The fewest decided flags before the record says the check may cost more than it saves.
+pub const MIN_DECIDED: usize = 5;
+/// The fewest decided flags of one rule before the record says the check misreads it.
+pub const MIN_RULE: usize = 3;
+
+/// One rule's flags the owner decided: how many, and how many they agreed with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleRecord {
+    pub rule: Rule,
+    pub flagged: usize,
+    pub agreed: usize,
+}
+
+impl RuleRecord {
+    /// The owner sent every draft it flagged by this rule as written, often enough to say so.
+    pub fn misread(&self) -> bool {
+        self.flagged >= MIN_RULE && self.agreed == 0
+    }
+}
+
+/// The owner's decisions on the drafts the check flagged: they agree when they reject or change one, and not when
+/// they send it as written. Only suggests; nothing in it changes what the check does.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct FlagRecord {
+    pub decided: usize,
+    pub agreed: usize,
+    /// Per rule, most flagged first.
+    pub rules: Vec<RuleRecord>,
+    /// The owner agreed with at most one in five of at least [`MIN_DECIDED`] flags: it may cost more than it saves.
+    pub costly: bool,
+    /// Rules the owner sent every flagged draft of as written ([`RuleRecord::misread`]).
+    pub misread: usize,
+}
+
+/// The record of `decisions`: each a flagged draft's check and whether the owner agreed with it.
+pub fn record(decisions: &[(&DraftCheck, bool)]) -> FlagRecord {
+    let mut rules: Vec<RuleRecord> = Vec::new();
+    let mut out = FlagRecord::default();
+    for (check, agreed) in decisions {
+        if check.verdict != Verdict::Flagged {
+            continue;
+        }
+        out.decided += 1;
+        out.agreed += usize::from(*agreed);
+        for f in &check.found {
+            match rules.iter_mut().find(|r| r.rule == f.rule) {
+                Some(r) => {
+                    r.flagged += 1;
+                    r.agreed += usize::from(*agreed);
+                }
+                None => rules.push(RuleRecord { rule: f.rule.clone(), flagged: 1, agreed: usize::from(*agreed) }),
+            }
+        }
+    }
+    rules.sort_by(|a, b| b.flagged.cmp(&a.flagged).then(a.agreed.cmp(&b.agreed)));
+    out.costly = out.decided >= MIN_DECIDED && out.agreed * 5 <= out.decided;
+    out.misread = rules.iter().filter(|r| r.misread()).count();
+    out.rules = rules;
+    out
+}
+
 /// The structured answer the check is asked for.
 pub fn schema() -> Value {
     json!({
@@ -233,6 +296,31 @@ mod tests {
             let e = read(&answer, &rules, 2, "x").expect_err("unreadable");
             assert!(e.contains(why), "{e} / {why}");
         }
+    }
+
+    #[test]
+    fn the_record_counts_the_owners_decisions_on_flags_per_rule() {
+        let a = rule(RuleKind::Row, "A");
+        let b = rule(RuleKind::Decision, "B");
+        let flag = |rules: &[&Rule]| DraftCheck {
+            verdict: Verdict::Flagged,
+            rules: 2,
+            found: rules.iter().map(|r| Finding { rule: (*r).clone(), why: "w".into() }).collect(),
+            error: None,
+            by: "x".into(),
+        };
+        let (fa, fab, failed) = (flag(&[&a]), flag(&[&a, &b]), DraftCheck::failed(2, "x", "t"));
+        let r = record(&[(&fa, false), (&fa, false), (&fab, false), (&fab, true), (&failed, true)]);
+        assert_eq!((r.decided, r.agreed, r.costly, r.misread), (4, 1, false, 0), "a failed check is no flag; four is too few to judge");
+        assert_eq!((r.rules[0].rule.words.as_str(), r.rules[0].flagged, r.rules[0].agreed), ("A", 4, 1));
+        assert_eq!((r.rules[1].flagged, r.rules[1].agreed, r.rules[1].misread()), (2, 1, false));
+        let r = record(&[(&fa, false), (&fa, false), (&fa, false), (&fa, false), (&fab, true)]);
+        assert!(r.costly && r.misread == 0, "one in five agreed: it may cost more than it saves");
+        let r = record(&[(&fa, false), (&fa, false), (&fa, false), (&fab, true), (&fab, true)]);
+        assert!(!r.costly && r.misread == 0, "two in five is worth it");
+        let r = record(&[(&fa, false), (&fa, false), (&fa, false)]);
+        assert!(r.rules[0].misread() && r.misread == 1 && !r.costly);
+        assert_eq!(record(&[]), FlagRecord::default());
     }
 
     #[test]

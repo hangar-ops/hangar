@@ -1033,8 +1033,47 @@ async fn flagged_by_check(engine: &Engine) -> Result<()> {
         page: None,
         check: Some(check),
     };
-    engine.store().save_run(run).await?;
-    engine.store().save_draft(draft).await?;
+    engine.store().save_run(run.clone()).await?;
+    engine.store().save_draft(draft.clone()).await?;
+    // An earlier review it flagged by the same rule, which you rejected six weeks ago: one flag you agreed with. It
+    // was made under an earlier model, so it is no part of the record the review's send-after offer is judged on.
+    let at = chrono::Utc::now() - chrono::Duration::days(40);
+    let mut before = run.clone();
+    before.id = hangar_core::model::new_id();
+    before.title = "[PR #409] Cache the queue length".into();
+    before.context.print = Some("an-earlier-model".into());
+    before.created_at = at;
+    before.started_at = Some(at);
+    before.finished_at = Some(at);
+    engine.store().save_run(before.clone()).await?;
+    let earlier = hangar_core::model::Draft {
+        id: hangar_core::model::new_id(),
+        run_id: before.id.clone(),
+        subject: Some("Re: [PR #409] Cache the queue length".into()),
+        body: "+1 (review only). Caching the length should help the scheduler.".into(),
+        status: hangar_core::enums::DraftStatus::Rejected,
+        outcome: Some("Rejected: No numbers: run the scheduler benchmarks first.".into()),
+        created_at: at,
+        decided_at: Some(at),
+        ..draft
+    };
+    engine.store().save_draft(earlier.clone()).await?;
+    engine
+        .store()
+        .add_signal(hangar_core::analyse::Signal {
+            id: hangar_core::model::new_id(),
+            element: "automation:pr-review".into(),
+            facet: hangar_core::analyse::GUIDELINE_TEXT.id.into(),
+            kind: hangar_core::analyse::SignalKind::DraftRejected,
+            run_id: Some(before.id.clone()),
+            draft_id: Some(earlier.id.clone()),
+            before: None,
+            after: None,
+            detail: "No numbers: run the scheduler benchmarks first.".into(),
+            at,
+            used_by: Some("seeded".into()),
+        })
+        .await?;
     Ok(())
 }
 

@@ -163,6 +163,15 @@ async fn a_flagged_auto_draft_waits_and_names_the_owners_rule_in_their_words() {
     // The owner's own approval still sends it.
     h.e.approve_draft(&log.id, Default::default()).await.expect("approved");
     assert!(std::fs::read_to_string(sent(&h)).is_ok_and(|s| s.contains("+1")), "the owner's decision stands");
+    // The owner sent it as written: a flag they did not agree with. Then one they rejected: one they did.
+    let rec = h.e.draft_check_view("vote").await.expect("view").record;
+    assert_eq!((rec.decided, rec.agreed, rec.rules.len(), rec.rules[0].flagged), (1, 0, 1, 1), "{rec:?}");
+    let check = json!({ "drafts": [{ "draft": 1, "goes_against": [{ "rule": 1, "why": "w" }] }, { "draft": 2, "goes_against": [] }] });
+    let (_, drafts) = vote(&h, "[VOTE] Release Lumen 3.2.0rc2", log_and_reply(&h), answer(check)).await;
+    h.e.reject_draft(&by_action(&drafts, "log").id, Some("Right, not yet.".into())).await.expect("rejected");
+    let rec = h.e.draft_check_view("vote").await.expect("view").record;
+    assert_eq!((rec.decided, rec.agreed, rec.rules[0].flagged, rec.rules[0].agreed), (2, 1, 2, 1), "{rec:?}");
+    assert!(!rec.costly && rec.misread == 0);
 }
 
 #[tokio::test]

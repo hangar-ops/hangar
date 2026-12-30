@@ -84,8 +84,10 @@ fn question(name: &str, given: &[Given], drafts: &[&Draft]) -> String {
         "Check the drafts of the automation “{name}” against its owner's rules, before the owner sees them.\n\n\
          For each draft, list every rule it may go against: it does what a rule says not to do, leaves out what a rule \
          says it must do, or does again what the owner rejected or corrected in an earlier decision on a similar case. \
-         A rule about something else, or a decision on a case unlike this one, is no conflict. When you are unsure \
-         whether a rule applies, list it: the owner decides. Give each a one-sentence reason in plain words.\n\n\
+         A rule applies only in the situation it speaks of: a draft outside that situation does not go against it, \
+         even when it shares words with it, and a decision on a case unlike this one is no conflict. When the draft \
+         is in a rule's situation and you are unsure whether it goes against it, list it: the owner decides. Give \
+         each a one-sentence reason in plain words.\n\n\
          ## The owner's rules\n"
     );
     for (i, g) in given.iter().enumerate() {
@@ -134,6 +136,8 @@ pub struct CheckView {
     pub spend: hangar_store::Totals,
     /// The newest draft it flagged this month.
     pub last_flagged: Option<Flagged>,
+    /// The owner's decisions on its flags over the last [`core::RECORD_DAYS`] days.
+    pub record: core::FlagRecord,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -171,7 +175,9 @@ impl<S: crate::Scope> Engine<S> {
             subject: d.subject.clone(),
             at: d.created_at,
         });
+        let record = self.flag_record(automation_id).await?;
         Ok(CheckView {
+            record,
             on: spec.draft_check,
             rules: spec.decision_table.len(),
             by,
@@ -182,6 +188,39 @@ impl<S: crate::Scope> Engine<S> {
             spend: self.inner.store.spend_of_kind(&self.inner.clock.period(), automation_id, crate::budget::Kind::Check.as_str()).await?,
             last_flagged,
         })
+    }
+
+    /// The owner's decisions on the drafts the check flagged in the last [`core::RECORD_DAYS`] days: agreed when they
+    /// rejected or edited one, not when they approved it as written; one not decided yet is not counted.
+    async fn flag_record(&self, automation_id: &str) -> crate::Result<core::FlagRecord> {
+        use hangar_core::analyse::SignalKind;
+        let since = self.now() - chrono::Duration::days(core::RECORD_DAYS);
+        let flagged: Vec<Draft> = self
+            .inner
+            .store
+            .checked_drafts(automation_id, since)
+            .await?
+            .into_iter()
+            .filter(|d| d.check.as_ref().is_some_and(|c| c.verdict == Verdict::Flagged))
+            .collect();
+        if flagged.is_empty() {
+            return Ok(core::FlagRecord::default());
+        }
+        let mut kinds: std::collections::HashMap<String, Vec<SignalKind>> = std::collections::HashMap::new();
+        for s in self.inner.store.signals(&crate::analyse::element(automation_id), since).await? {
+            if let Some(d) = s.draft_id {
+                kinds.entry(d).or_default().push(s.kind);
+            }
+        }
+        let decisions: Vec<(&DraftCheck, bool)> = flagged
+            .iter()
+            .filter_map(|d| {
+                let (k, c) = (kinds.get(&d.id)?, d.check.as_ref()?);
+                let agreed = k.contains(&SignalKind::DraftRejected) || k.contains(&SignalKind::DraftEdited);
+                (agreed || k.contains(&SignalKind::DraftAsWritten)).then_some((c, agreed))
+            })
+            .collect();
+        Ok(core::record(&decisions))
     }
 
     /// Whether `run`'s drafts are checked: its automation has `draft_check: true` as it is now, and it is a real run.

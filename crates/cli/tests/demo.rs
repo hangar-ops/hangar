@@ -13,7 +13,7 @@ async fn hangar_test_seeds_the_whole_story_offline() {
     let dir = t.path().join("demo");
     let out = Command::new(env!("CARGO_BIN_EXE_hangar")).args(["test", "--no-serve", "--dir"]).arg(&dir).output().expect("runs");
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("Seeded 96 runs"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Seeded 97 runs"), "{}", String::from_utf8_lossy(&out.stdout));
 
     let engine = Engine::builder(&dir).build().expect("opens the demo home");
     let store = engine.store();
@@ -157,6 +157,7 @@ async fn hangar_test_seeds_the_whole_story_offline() {
         .expect("the flagged review");
     let found = &flagged.check.as_ref().expect("checked").found;
     assert_eq!(found[0].rule.words, "Run the scheduler benchmarks and quote the numbers in the review.");
+    assert_eq!(flagged.check.as_ref().map(|c| c.verdict), Some(hangar_core::draft_check::Verdict::Flagged));
     let refused = drafts
         .iter()
         .find(|d| d.subject.as_deref() == Some("Re: [DISCUSS] Move the scheduler docs to the new site"))
