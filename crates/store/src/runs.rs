@@ -24,6 +24,8 @@ pub struct RunFilter {
     pub eval_set: Option<String>,
     /// Only runs with a reported deadline.
     pub with_deadline: bool,
+    /// Only runs started with the owner's note (a re-run's, or a retry's copy of it).
+    pub with_note: bool,
     /// No limit at all: a check that must see every matching run (#40 Y3-F03).
     pub uncapped: bool,
     /// Only runs created at or before this moment: a window that ends at a given run (#46).
@@ -212,6 +214,9 @@ impl Store {
             }
             if f.with_deadline {
                 sql.push_str(" AND deadline IS NOT NULL");
+            }
+            if f.with_note {
+                sql.push_str(" AND json_extract(context, '$.note') IS NOT NULL");
             }
             if let Some(until) = f.created_until {
                 sql.push_str(" AND created_at <= ?");

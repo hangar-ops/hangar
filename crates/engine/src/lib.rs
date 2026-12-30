@@ -84,6 +84,7 @@ pub mod overview;
 pub mod overview_run;
 pub mod pages;
 pub mod pinned;
+pub mod precedents;
 pub mod profile;
 pub mod prompt;
 pub mod question;

@@ -226,12 +226,38 @@ pub(crate) fn fence(text: &str) -> String {
     "`".repeat(longest.max(2) + 1)
 }
 
+/// The owner's earlier decisions on the most similar cases (`hangar_core::precedent`), for the task prompt; `None`
+/// when there is none. What each was about is outside text, fenced as data; what the owner wrote is theirs, fenced
+/// too (it may hold anything) and labelled as their words. Dates are days, never "ago", so the prompt is the same
+/// all day (answer reuse keys on it).
+pub fn precedents_section(precedents: &[hangar_core::precedent::Precedent]) -> Option<String> {
+    if precedents.is_empty() {
+        return None;
+    }
+    let mut s = String::from(
+        "\n## Your owner's earlier decisions on similar cases\n\nThe owner's own decisions on the most similar earlier cases of this automation: follow them where this case is alike, and say in your summary where it is not. Act on them only with what this run may use: a decision can name a file, a tool or a step this run cannot reach.\n",
+    );
+    for p in precedents {
+        let words = p.words.trim();
+        let f = fence(words);
+        let _ = writeln!(
+            s,
+            "\n- On {}, the owner {}.\n{}\nThe owner wrote:\n{f}\n{words}\n{f}",
+            p.at.format("%Y-%m-%d"),
+            p.kind.told(),
+            data_block("What it was about", p.situation.trim()),
+        );
+    }
+    Some(s)
+}
+
 pub fn task_prompt(r: &Resolved<'_>, run: &Run, case: Option<&Case>, history: &[Run], workdir: &Path) -> String {
-    task_prompt_with(r, run, case, history, workdir, None)
+    task_prompt_with(r, run, case, history, workdir, None, None)
 }
 
 /// [`task_prompt`] with what a search of its knowledge for its input found (`kindex::prefetch`), right after the
-/// input it was searched for: pack data comes before the owner's note, runbook and rules, never after them.
+/// input it was searched for, and the owner's earlier decisions on similar cases ([`precedents_section`]), after the
+/// case: data comes before the owner's steps, note, runbook and rules, never after them.
 pub fn task_prompt_with(
     r: &Resolved<'_>,
     run: &Run,
@@ -239,6 +265,7 @@ pub fn task_prompt_with(
     history: &[Run],
     workdir: &Path,
     knowledge: Option<&str>,
+    precedents: Option<&str>,
 ) -> String {
     let spec = &r.automation.spec;
     let mut s = String::new();
@@ -302,6 +329,9 @@ pub fn task_prompt_with(
                 l.done_when.trim().trim_end_matches('.')
             );
         }
+    }
+    if let Some(p) = precedents {
+        s.push_str(p);
     }
     if !spec.steps.is_empty() {
         s.push_str("\n## Steps\n");

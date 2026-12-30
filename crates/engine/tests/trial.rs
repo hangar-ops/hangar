@@ -331,24 +331,30 @@ async fn a_twin_on_a_case_sees_the_history_its_real_run_saw() {
     };
     let first = e.start_run("note", on_case("First")).await.expect("starts");
     h.settle(&first.id).await;
+    // The owner re-runs it with a note: a decision on this case, which the next run is given.
+    let again = e.rerun(&first.id, vec![], Some("Reply only to the thread's author".into()), None).await.expect("re-run");
+    h.settle(&again.id).await;
     e.start_trial("note", "me").await.expect("starts");
     let second = e.start_run("note", on_case("Second")).await.expect("starts");
-    h.settle(&second.id).await;
+    let second = h.settle(&second.id).await;
     for _ in 0..300 {
-        if h.x.asked.lock().expect("asked").len() == 3 && !h.trial().await.pairs.iter().any(|p| p.state != PairState::Done) {
+        if h.x.asked.lock().expect("asked").len() == 4 && !h.trial().await.pairs.iter().any(|p| p.state != PairState::Done) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let reqs = h.x.asked.lock().expect("asked").clone();
-    assert_eq!(reqs.len(), 3, "first, second, and the second's twin");
-    assert!(reqs[1].prompt.contains("Earlier runs on this case"), "the real run saw the first");
+    assert_eq!(reqs.len(), 4, "first, its re-run, second, and the second's twin");
+    assert!(reqs[2].prompt.contains("Earlier runs on this case"), "the real run saw the first");
+    assert!(reqs[2].prompt.contains("Reply only to the thread's author"), "and the owner's note");
     let twin = e.store().get_run(h.trial().await.pairs[0].twin_run.as_deref().expect("twin")).await.expect("twin");
     assert_eq!(
-        reqs[2].prompt.replace(&twin.id, "<run>"),
-        reqs[1].prompt.replace(&second.id, "<run>"),
-        "the twin's prompt is its real run's (one earlier run), so it never sees the run it shadows"
+        reqs[3].prompt.replace(&twin.id, "<run>"),
+        reqs[2].prompt.replace(&second.id, "<run>"),
+        "the twin's prompt is its real run's (earlier runs, the owner's decisions), so it never sees the run it shadows"
     );
+    assert_eq!(twin.context.precedents, second.context.precedents);
+    assert_eq!(second.context.precedents, Some(vec![format!("run:{}", again.id)]));
     assert_eq!(twin.case_id.as_deref(), Some("c1"));
     assert_eq!(e.store().get_case("c1").await.expect("case").status, hangar_core::enums::CaseStatus::Active, "a twin never closes it");
 }

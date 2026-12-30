@@ -282,6 +282,7 @@ async fn a_manual_run_and_its_draft_flow_through_the_api() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(detail["status"], "succeeded");
+    assert_eq!((&detail["context"]["precedents"], &detail["precedents"]), (&json!([]), &json!([])), "looked for, none yet");
     assert_eq!(detail["closure"], "closed", "only an optional item is open");
     assert_eq!(detail["items"][0]["title"], "Thank the RM");
     assert_eq!(detail["tool_calls"], json!([]), "no Hangar-run tools");
@@ -3894,4 +3895,34 @@ async fn an_approval_drawn_before_the_page_was_read_again_is_refused() {
         (view["page"]["undo"]["available"].as_bool(), view["page"]["undo"]["reason"].as_str()),
         (Some(false), Some("not read back"))
     );
+}
+
+#[tokio::test]
+async fn a_run_page_reads_back_the_owners_decisions_the_run_was_given() {
+    let a = app();
+    let e = &a.engine;
+    let titled =
+        |t: &str| hangar_engine::runner::StartRun { title: Some(t.into()), ..hangar_engine::runner::StartRun::manual(Default::default()) };
+    let finish = |id: String| async move {
+        for _ in 0..3000 {
+            let r = e.store().get_run(&id).await.expect("run");
+            if r.status.is_terminal() && !e.is_active(&id) {
+                return r;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("run {id} did not finish");
+    };
+    a.exec.push_json(json!({ "summary": "ok", "outcome": "ok" }));
+    let first = finish(e.start_run("vote", titled("[VOTE] Release Lumen 3.1.4rc2")).await.expect("starts").id).await;
+    a.exec.push_json(json!({ "summary": "ok", "outcome": "ok" }));
+    let again = e.rerun(&first.id, vec![], Some("Check the KEYS file first".into()), None).await.expect("re-run");
+    finish(again.id.clone()).await;
+    a.exec.push_json(json!({ "summary": "ok", "outcome": "ok" }));
+    let next = finish(e.start_run("vote", titled("[VOTE] Release Lumen 3.2.0rc1")).await.expect("starts").id).await;
+    let detail = a.get(&format!("/api/runs/{}", next.id)).await;
+    assert_eq!(detail["context"]["precedents"], json!([format!("run:{}", again.id)]));
+    let p = &detail["precedents"][0];
+    assert_eq!((p["kind"].as_str(), p["words"].as_str()), (Some("noted"), Some("Check the KEYS file first")), "{detail}");
+    assert_eq!(p["link"], format!("#/runs/{}", again.id));
 }

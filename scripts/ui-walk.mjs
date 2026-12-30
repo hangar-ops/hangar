@@ -1228,6 +1228,23 @@ await step("runs-reused", async () => {
   await expect(() => b.eval("document.body.textContent.includes('earlier answer')"), "the list marks it");
   await shoot("runs-reused-list");
 });
+// Precedents: the owner's earlier decisions a run was given, read back; one since deleted is counted, not shown.
+const precedentsCard = "[...document.querySelectorAll('.card')].find((c) => c.textContent.includes('Your earlier decisions it was given'))";
+await step("runs-precedents", async () => {
+  await go(`#/runs/${await runId(/week 52 release/)}`);
+  await expect(
+    () => b.eval(`(() => { const c = ${precedentsCard}; return !!c && c.textContent.includes('Lead with the release') && c.textContent.includes('re-ran it with a note') && c.textContent.includes('1 of them is no longer kept'); })()`),
+    "the decision it was given, and the one no longer kept counted",
+  );
+  await b.eval(`${precedentsCard}.scrollIntoView({ block: 'center' })`);
+  await shoot("runs-precedents");
+});
+await step("runs-precedents-none", async () => {
+  await go(`#/runs/${await runId(/Re-run: Weekly team note: week 51/)}`);
+  await expect(() => b.eval(`(() => { const c = ${precedentsCard}; return !!c && c.textContent.includes('None was close enough'); })()`), "it looked, and says none was close enough");
+  await b.eval(`${precedentsCard}.scrollIntoView({ block: 'center' })`);
+  await shoot("runs-precedents-none");
+});
 // #40 WEB-F05: a long finished transcript is paged through, not cut at the
 // server's first page; past the viewer's cap it says it was cut.
 const longTranscript = async (re, count) => {

@@ -37,6 +37,8 @@ When a choice trades the first three against convenience, the first three win. D
 
 Hangar supports Claude Code, Codex and Antigravity alike. Every feature uses the owner's default AI tool, whichever it is. A feature is limited to fewer tools only where a tool itself strictly cannot do it safely (connectors and limited tool grants can be confined only on Claude Code, `hangar_core::compat`), and then it says which limitation. Where a tool is weaker at something Hangar needs, close the gap in that tool's executor, verified for real, rather than leaving the tool out (owner, 2026-12-19).
 
+Build each feature generically: the mechanism lives once in shared code (`executor/mod.rs`, a trait method with a default, a per-tool table), and each tool adds only its own values, as data or a small hook. Adding a tool means filling in one per-tool definition, never editing many places; a `match agent` that repeats logic, or a constant in one tool's executor that another also needs, is a finding (owner, 2026-12-29).
+
 ## Security engineering rules
 
 The 2026-12-16 review found that every serious hole was a guarantee assumed instead of checked (`docs/roadmap.md`). So:

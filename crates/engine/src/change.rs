@@ -315,7 +315,7 @@ type Typed = Vec<(String, String)>;
 
 /// A drop reason Hangar wrote itself (a reminder that came too early, a draft that went back to the Inbox): not a
 /// decision of the owner's, so not evidence of one, and never labelled as their words.
-fn system_reason(reason: &str) -> bool {
+pub(crate) fn system_reason(reason: &str) -> bool {
     reason.starts_with(crate::cases::TOO_EARLY_REASON) || reason.starts_with("The draft went back to the Inbox")
 }
 

@@ -758,8 +758,26 @@ impl RunEngine {
                 }
             })
         };
+        // The owner's earlier decisions on the most similar cases, given as data to an AI tool (a program the owner
+        // wrote reads no prompt); the run records which, and saves that now so its page shows them while it works.
+        // A trial's twin is given what its real run was, when it was given any (`precedents_for`); an eval or shadow
+        // run never.
+        let precedents = if self.scope.executor().ok().and_then(ExecutorSpec::agent).is_some()
+            && (run.kind == RunKind::Real || run.kind == RunKind::Trial && run.context.precedents.is_some())
+        {
+            let case_now = match &run.case_id {
+                Some(id) => self.inner.store.get_case(id).await.ok(),
+                None => None,
+            };
+            let given = self.precedents_for(&run, case_now.as_ref()).await;
+            run.context.precedents = given.as_ref().map(|g| g.iter().map(|p| p.source.clone()).collect());
+            let _ = self.inner.store.set_run_context(&run.id, run.context.clone()).await;
+            given.as_deref().and_then(prompt::precedents_section)
+        } else {
+            None
+        };
         let invoked = match self.scope.executor() {
-            Ok(_) => self.invoke(&run, cancel, slot.index()).await,
+            Ok(_) => self.invoke(&run, cancel, slot.index(), precedents).await,
             Err(e) => Err(ExecError::Failed(e.to_string())),
         };
         let (invoked, manifest, asked) = match invoked {
@@ -925,6 +943,7 @@ impl RunEngine {
         run: &Run,
         cancel: CancellationToken,
         slot: usize,
+        precedents: Option<String>,
     ) -> std::result::Result<(ExecOutput, RunDir, crate::manifest::Manifest, Option<crate::reuse::Asked>), ExecError> {
         let reg = self.registry();
         // A shadow run (#48) is given the example from memory: its row only has a placeholder.
@@ -1019,9 +1038,10 @@ impl RunEngine {
             }
             _ => None,
         };
-        let mut task = prompt::task_prompt_with(&r, run, case.as_ref(), &history, &workdir, found.as_deref());
+        let mut task = prompt::task_prompt_with(&r, run, case.as_ref(), &history, &workdir, found.as_deref(), precedents.as_deref());
         // What it is asked, for a later run that may take its answer: the knowledge as its own snapshot holds it.
-        let asked = self.reuse_refusal(run).is_none().then(|| self.asked_of_snapshot(&r, run, &system, &lookup)).flatten();
+        let asked =
+            self.reuse_refusal(run).is_none().then(|| self.asked_of_snapshot(&r, run, &system, &lookup, precedents.as_deref())).flatten();
         let previous = match &run.context.rerun_of {
             Some(prev) => self.inner.store.get_run(prev).await.ok(),
             None => None,

@@ -257,6 +257,11 @@ pub struct RunContext {
     /// The owner asked for a new answer (Run fresh, `hangar run --fresh`): no earlier one is reused.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
+    /// The owner's earlier decisions it was given (`hangar_core::precedent`), by source (`signal:<id>`, `run:<id>`,
+    /// `case:<id>`); `Some` and empty when they were looked for and none was close enough, `None` when they were not
+    /// (an older run, an eval). Their words are in the run's saved prompt, like the rest of it, never here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precedents: Option<Vec<String>>,
 }
 
 /// The earlier run a reused answer came from.

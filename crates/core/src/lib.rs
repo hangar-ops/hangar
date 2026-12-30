@@ -54,6 +54,7 @@ pub mod outside;
 pub mod page;
 pub mod page_diff;
 pub mod paths;
+pub mod precedent;
 pub mod profile;
 pub mod question;
 pub mod recap;

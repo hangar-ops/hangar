@@ -96,9 +96,9 @@ pub(crate) fn answer_key(asked: &Asked, print: &str) -> String {
 }
 
 /// A run's task prompt as the key reads it: its own id and folder left out, the rest as written.
-pub(crate) fn task_for_key(r: &hangar_core::registry::Resolved<'_>, run: &Run) -> String {
+pub(crate) fn task_for_key(r: &hangar_core::registry::Resolved<'_>, run: &Run, precedents: Option<&str>) -> String {
     let blank = Run { id: String::new(), ..run.clone() };
-    crate::prompt::task_prompt(r, &blank, None, &[], std::path::Path::new(""))
+    crate::prompt::task_prompt_with(r, &blank, None, &[], std::path::Path::new(""), None, precedents)
 }
 
 impl<S: crate::Scope> Engine<S> {
@@ -160,6 +160,7 @@ impl<S: crate::Scope> Engine<S> {
         run: &Run,
         system: &str,
         lookup: &[&hangar_core::registry::Knowledge],
+        precedents: Option<&str>,
     ) -> Option<Asked> {
         let mut knowledge = Vec::new();
         if !lookup.is_empty() {
@@ -170,7 +171,7 @@ impl<S: crate::Scope> Engine<S> {
                 knowledge.push((k.id.clone(), ix.content_digest(&k.id).ok()??, dv.digest(&k.id).ok()?));
             }
         }
-        Some(Asked::new(system, &task_for_key(r, run), &knowledge, day_of(self.now())))
+        Some(Asked::new(system, &task_for_key(r, run, precedents), &knowledge, day_of(self.now())))
     }
 
     /// The key a run like `run` started now would have, from the definitions, files and knowledge as
@@ -181,7 +182,14 @@ impl<S: crate::Scope> Engine<S> {
         let executor = reg.settings.complete(&r.executor);
         let actions = crate::runner::offered_actions(&reg, &r.automation.spec, &run.automation_id);
         let system = crate::prompt::system_prompt(&r, &actions, executor.agent());
-        let task = task_for_key(&r, run);
+        // The decisions the run would be given now, as the run is given them (its case too): a new one asks again.
+        let case = match &run.case_id {
+            Some(id) => Some(self.inner.store.get_case(id).await.ok()?),
+            None => None,
+        };
+        // Only a real run reaches here, so `None` is a read that failed: what it would be given is unknown, no key.
+        let given = self.precedents_for(run, case.as_ref()).await?;
+        let task = task_for_key(&r, run, crate::prompt::precedents_section(&given).as_deref());
         let knowledge = self.knowledge_now(&r)?;
         let print = match self.autopilot_print_now(&run.automation_id).await.ok()? {
             crate::autopilot::PrintNow::Print(p) => p,

@@ -154,6 +154,19 @@ measured at a time, and the measuring stops after 30 days or a hand edit. A wors
 on the Learning card and notified once, with Revert suggested. An adversarial
 review replaced a "remove" proposal kind with this simpler, race-free path.
 
+**Precedents (done 2026-12-30):** a rule learns slowly and only after the owner
+accepts it; a precedent is used at once. A run is given the owner's decisions,
+with their own words, on the most similar earlier cases of its automation: a
+rejected draft, a dropped item, a re-run's note, a closed case. They are read
+where those decisions live, as they stand now (nothing new is stored), ranked
+by the same case first and then the distinctive words the two situations share,
+at most three, and never from a tripped run, a flagged case or Hangar's own
+reasons. The run page shows which. Picked over an outside memory layer (a
+vector store, a hosted service): nothing leaves the machine, the choice is
+explainable, and the measure held (the eval gate, below). Next, if the evidence
+asks for it: precedents an owner approves as standing rules, and a judge step
+that checks a draft against them before it reaches the Inbox.
+
 ### 5. Budgets and a cost ledger (#5, done)
 
 Runs already record `cost_usd` and tokens. The plan:
@@ -595,6 +608,19 @@ Asked for by the owner (2026-12-19): every feature works with Claude Code, Codex
 Claude-only by the tools' own limits, and staying so:
 - connectors, deliveries and Drive/Confluence knowledge (Claude's account connectors and Hangar's approver);
 - dollar caps, soft cost limits and the cheaper-model trial (only Claude Code reports cost).
+
+### Faster and cheaper runs, no less accurate (2026-12-30)
+
+Asked for by the owner: every change is measured on a fixed set of questions over a real repository, each run
+many times, and kept only when accuracy holds; questions a change touches or missed are repeated ten times or more.
+- **Done:** search ranks a match in a file's path and puts tests below code; the same question asked again while
+  nothing it could read changed gets the earlier answer at once (only under `reads: granted`, `--fresh` to ask
+  anew); the best sections for a run's inputs are in its prompt before it starts; `knowledge_get` finds a passage in
+  a long section; runs are told to say when sources disagree, with what each says; `hangar run` follows the run as
+  it changes instead of polling; precedents (above).
+- **Measured and dropped:** filling the prompt with more sections (an answer it had to find became wrong more
+  often), loading tools on demand (cost 15% more), telling runs to prefer the code over the docs (worse where the
+  docs were right), and keeping a tool's own snapshot between runs (it could carry one run's data to another).
 
 ## Five splits
 

@@ -85,7 +85,7 @@ Never edit these by hand. They are what the home's `.gitignore` leaves out.
 | `state/tools/<run>/`, `state/deliveries/<draft>/`, `state/checks/` | Records of the commands Hangar ran for a run, of each delivery attempt, and of health checks. |
 | `state/serve.log` | The output of `hangar serve` when the menu bar app started it. |
 | `state/scratch/`, `state/children/`, `state/verify/`, `state/app-build/` | Working space: scratch files, process bookkeeping, the AI tools' safety checks, and the menu bar app's build. |
-| `runs/<run-id>/` | One run: `prompt.md`, `system-prompt.md`, `transcript.jsonl`, `manifest.json`, the event that started it, and its `workspace/`. |
+| `runs/<run-id>/` | One run: `prompt.md` (what it was asked, with the inputs and your earlier decisions it was given), `system-prompt.md`, `transcript.jsonl`, `manifest.json`, the event that started it, and its `workspace/`. |
 | `live/slot-<n>/` | A run's working folder while it runs. It moves to `runs/<run-id>/workspace` when the run ends. |
 | `exports/` | Friction exports (`hangar friction export`) and bundles from `hangar export`. |
 

@@ -94,6 +94,8 @@ pub struct RunDetail {
     seen: String,
     /// Automatic retries (#73): its place in the chain, the attempts, the retry that waits, why none follows.
     auto_retry: Option<hangar_engine::autoretry::AutoRetryView>,
+    /// The owner's earlier decisions it was given, read again from where they live.
+    precedents: Vec<hangar_core::precedent::Precedent>,
 }
 
 pub async fn detail(State(e): State<Engine>, Path(id): Path<String>) -> ApiResult<RunDetail> {
@@ -121,9 +123,11 @@ pub async fn detail(State(e): State<Engine>, Path(id): Path<String>) -> ApiResul
     };
     let seen = e.seen_of(hangar_engine::seen::Subject::Run(&id)).await?;
     let auto_retry = e.auto_retry_view(&run).await?;
+    let precedents = e.precedents_given(&run).await;
     Ok(Json(RunDetail {
         seen,
         auto_retry,
+        precedents,
         active: e.is_active(&id),
         waiting_for: e.run_waiting_for(&id),
         run,

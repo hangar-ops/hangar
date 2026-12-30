@@ -332,3 +332,33 @@ async fn a_changed_file_in_a_folder_it_reads_directly_asks_again() {
     let (third, ran) = ask(&h, asking(q), says("60 seconds.")).await;
     assert!(ran && third.context.reused_from.is_none(), "a file it may read changed");
 }
+
+#[tokio::test]
+async fn a_new_decision_of_the_owners_on_a_similar_case_asks_again() {
+    let h = harness(ASK);
+    let q = "How long is the sign-in code valid?";
+    let (first, _) = ask(&h, asking(q), says("30 seconds.")).await;
+    assert_eq!(first.context.precedents, Some(vec![]));
+    // The owner drops an item of another run, saying why, on something like this question.
+    let (other, _) = ask(&h, asking("Is the sign-in code valid offline?"), says("No.")).await;
+    let item =
+        h.e.create_item(hangar_engine::items::NewItem {
+            title: "Check the sign-in code valid window".into(),
+            run_id: Some(other.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .expect("item");
+    let drop: hangar_core::model::ItemPatch =
+        serde_json::from_value(json!({ "status": "dropped", "drop_reason": "The window is in the security guide, not the notes" }))
+            .expect("patch");
+    h.e.patch_item(&item.id, drop).await.expect("dropped");
+    // The same question now comes with that decision: a new prompt, so asked again.
+    let (again, ran) = ask(&h, asking(q), says("30 seconds, per the security guide.")).await;
+    assert!(ran && again.context.reused_from.is_none(), "it is given a decision the earlier answer never saw");
+    assert_eq!(again.context.precedents.as_ref().map(Vec::len), Some(1));
+    assert_ne!(first.context.answer_key, again.context.answer_key);
+    let (third, ran) = ask(&h, asking(q), says("unused")).await;
+    assert!(!ran);
+    assert_eq!(third.context.reused_from.map(|f| f.run), Some(again.id));
+}

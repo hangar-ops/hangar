@@ -279,6 +279,7 @@ pub async fn seed(engine: &Engine, with_running: bool) -> Result<Seeded> {
     routines(engine).await?;
     // A question asked twice while nothing it could read changed: the second run got the first one's answer.
     reused_answer(engine).await?;
+    precedents(engine).await?;
 
     // The digest's week notes you approved ten times without a change (#44):
     // Hangar offers to let them send on their own.
@@ -834,6 +835,53 @@ async fn reused_answer(engine: &Engine) -> Result<()> {
         Some(hangar_core::model::ReusedFrom { run: first.id.clone(), cost_usd: first.cost_usd, at: first.created_at });
     engine.store().save_run(first).await?;
     engine.store().save_run(again).await?;
+    Ok(())
+}
+
+/// The owner's earlier decision given to a later run (`precedents`): a team note re-run with a note three days ago,
+/// which was close to nothing before it, and this week's note, given that note and one decision since deleted (the
+/// run page counts it, never shows it). Seeded as records, as `execute_started` writes them.
+async fn precedents(engine: &Engine) -> Result<()> {
+    use hangar_core::enums::{Closure, TriggerKind};
+    let now = chrono::Utc::now();
+    let run = |title: &str, at: chrono::DateTime<chrono::Utc>| hangar_core::model::Run {
+        id: hangar_core::model::new_id(),
+        automation_id: "team-note".into(),
+        case_id: None,
+        trigger: TriggerKind::Manual,
+        title: title.into(),
+        status: RunStatus::Succeeded,
+        closure: Closure::Closed,
+        summary: Some(hangar_core::outside::Outside::new("The week's highlight, in one line, then the details.".into())),
+        error: None,
+        inputs: json!({ "week": title.trim_start_matches("Re-run: ").trim_start_matches("Weekly team note: ") }),
+        event: None,
+        findings: vec![],
+        cost_usd: Some(0.05),
+        agent: Some(Agent::Claude),
+        model: Some("opus".into()),
+        tokens: None,
+        steps: vec![],
+        deadline: None,
+        context: Default::default(),
+        created_at: at,
+        started_at: Some(at),
+        finished_at: Some(at + chrono::Duration::seconds(50)),
+        kind: hangar_core::model::RunKind::Real,
+        eval: None,
+        stop: None,
+    };
+    let first = run("Weekly team note: week 51 release", now - chrono::Duration::days(3) - chrono::Duration::hours(2));
+    let mut noted = run("Re-run: Weekly team note: week 51 release", now - chrono::Duration::days(3));
+    noted.trigger = TriggerKind::Retry;
+    noted.context.rerun_of = Some(first.id.clone());
+    noted.context.note = Some("Lead with the release, not the benchmarks: most of the team reads only the first line".into());
+    noted.context.precedents = Some(vec![]);
+    let mut given = run("Weekly team note: week 52 release", now - chrono::Duration::hours(2));
+    given.context.precedents = Some(vec![format!("run:{}", noted.id), format!("signal:{}", hangar_core::model::new_id())]);
+    for r in [first, noted, given] {
+        engine.store().save_run(r).await?;
+    }
     Ok(())
 }
 
