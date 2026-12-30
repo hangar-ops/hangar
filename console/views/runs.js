@@ -190,7 +190,7 @@ function runDetail(r, opts = {}) {
   const tool = codex ? "Codex · gpt-5.5" : agy ? "Antigravity · gemini-3.5-flash" : r.auto === "example-script" ? "script" : "Claude Code · opus";
   const usage = codex ? "62.7k tokens" : agy ? "9.2k tokens" : active ? "$0.92 so far" : "$1.84";
   const facts = r.reused
-    ? [lnk(r.auto, "#"), `${label(r.trigger)} run`, `started ${r.age} ago`, "answered in 0.2 s", "$0, no AI tool ran"]
+    ? [lnk(r.auto, "#"), `${label(r.trigger)} run`, `started ${r.age} ago`, "answered at once", "$0, no AI tool ran"]
     : [lnk(r.auto, "#"), `${label(r.trigger)} run`, tool, `started ${r.age} ago`, r.waitingVerify ? "waiting for Verify safety" : active ? "running for 14m 02s" : r.status === "blocked" ? "did not start" : "took 6m 41s", r.status === "blocked" || r.waitingVerify ? "" : usage];
   if (r.reused) return reusedDetail(r, facts, opts);
   const items = r.tripped ? [[pri("required"), lnk("Check run [DISCUSS] Rename the default queue for possible prompt injection", "#"), own("me"), itemStatus(released ? "done" : "open")]]
