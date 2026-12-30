@@ -1023,7 +1023,20 @@ async fn a_check_that_was_lost_is_asked_again_and_one_that_runs_is_not_asked_twi
     h.e.store().set_page(&d.id, &w).await.expect("set");
     assert!(get(&h, &d.id).await.page.expect("page").checking());
     read(&h, LISTED, "P", "old");
-    let back = h.e.recheck_page(&d.id).await.expect("checked again");
+    // The check `propose` waited for writes its result just before it lets go of the draft: wait until it has.
+    let mut back = None;
+    for _ in 0..500 {
+        match h.e.recheck_page(&d.id).await {
+            Err(hangar_engine::EngineError::Conflict(m)) if m.contains("already reading") => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            r => {
+                back = Some(r.expect("checked again"));
+                break;
+            }
+        }
+    }
+    let back = back.expect("the first check let go of the draft");
     assert!(back.page.expect("page").approvable(), "read again");
     // A request that is dropped half way does not stop the check, and leaves nothing "checking".
     read(&h, LISTED, "P", "old");
