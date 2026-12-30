@@ -1071,6 +1071,8 @@ async fn run(home: PathBuf, automation: &str, inputs: Vec<(String, String)>, fre
     let inputs: Map<String, Value> = inputs.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
     let mut req = StartRun { via: Some("cli"), ..StartRun::manual(inputs) };
     req.context.fresh = fresh;
+    // Told of every change to the run, subscribed before it starts so none is missed.
+    let mut changes = engine.bus().subscribe();
     let run = engine.start_run(automation, req).await?;
     println!("Run {} started: {}", run.id, plain(&run.title));
     if let Some(from) = &run.context.reused_from {
@@ -1081,18 +1083,26 @@ async fn run(home: PathBuf, automation: &str, inputs: Vec<(String, String)>, fre
     }
     let mut stop = std::pin::pin!(stop);
     let mut stopped = false;
+    let mut bus_open = true;
     let run = loop {
         let r = engine.store().get_run(&run.id).await?;
         if r.status.is_terminal() && !engine.is_active(&r.id) || stopped {
             break r;
         }
+        // Read again when the run changes, and soon once it has ended (its last step, letting go of it, tells no
+        // one); half a second at most either way.
+        let wait = if r.status.is_terminal() { Duration::from_millis(20) } else { Duration::from_millis(500) };
         tokio::select! {
             () = &mut stop => {
                 println!("Stopping the run …");
                 engine.stop_all_runs(Duration::from_secs(10)).await;
                 stopped = true;
             }
-            () = tokio::time::sleep(Duration::from_millis(500)) => {}
+            // A closed bus tells nothing more: it is no longer listened to, rather than spun on.
+            got = changes.recv(), if bus_open => {
+                bus_open = !matches!(got, Err(tokio::sync::broadcast::error::RecvError::Closed));
+            }
+            () = tokio::time::sleep(wait) => {}
         }
     };
     // The alerts it raised and the checks of its drafts' recipients are finished here: this process is all there is to
