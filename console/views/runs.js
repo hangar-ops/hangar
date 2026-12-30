@@ -188,10 +188,14 @@ const PRECEDENTS = [
   ["3 weeks ago", "dropped an item", "Check the licence headers of the new provider", "RAT runs in CI already; do not ask for it again."],
   ["1 month ago", "re-ran it with a note", "[VOTE] Release Lumen 3.1.4rc2", "Count the files in the source tarball against the signed list."],
 ];
-const precedentsCard = (none = false) => card({ icon: "clock", title: "Your earlier decisions it was given", tag: none ? "" : PRECEDENTS.length,
-  body: none ? html`<div class="empty-line">None was close enough: no earlier decision of yours on a case like this one.</div>`
-    : tbl(["When", "You", "On", "Your words"], PRECEDENTS.map(([w, d, on, why]) => [w, d, lnk(on, "#"), html`<span class="muted">“${why}”</span>`])),
-  note: "Your decisions on the most similar earlier cases of this automation, with your own words, were in its prompt as data: it is told to follow them where this case is alike and to say so where it is not." });
+const precedentsCard = (state = "some") => {
+  const none = state === "none";
+  const shown = state === "gone" ? PRECEDENTS.slice(0, 2) : PRECEDENTS;
+  return card({ icon: "clock", title: "Your earlier decisions it was given", tag: none ? "" : PRECEDENTS.length,
+    body: none ? html`<div class="empty-line">None was close enough: no earlier decision of yours on a case like this one.</div>`
+      : tbl(["When", "You", "On", "Your words"], shown.map(([w, d, on, why]) => [w, d, lnk(on, "#"), html`<span class="muted">“${why}”</span>`])),
+    note: html`Your decisions on the most similar earlier cases of this automation, with your own words, were in its prompt as data: it is told to follow them where this case is alike and to say so where it is not.${state === "gone" ? html` 1 of them is no longer kept (deleted or reopened since); the prompt it was given still shows it.` : ""}` });
+};
 
 function runDetail(r, opts = {}) {
   const { transcript = "", prompt = false, released = false, stop = "", lookups = false, overSoft = false, verifyBlocked = false } = opts;
@@ -239,7 +243,7 @@ function runDetail(r, opts = {}) {
     ${r.id === "r2" ? card({ icon: "alert", title: "Findings", tag: 2, body: tbl(["Severity", "Finding", "Detail"], [[pill("issue", "warn"), "Positional LegacyPlugin calls pass the check", "deprecated_args only inspects keyword arguments"], [pill("note"), "Three system tests still use legacy plugins", "tests/system/providers/… (listed in the reply)"]]) }) : ""}
     ${active ? "" : card({ icon: "todo", title: "Action items", tag: items.length || "", body: items.length ? tbl(["Priority", "Item", "Owner", "Status"], items) : html`<div class="empty-line">No action items.</div>`, note: r.closure === "open" ? "The run closes when its required items are done; recommended or optional items left open close it “with open items”." : "" })}
     ${r.id === "r2" ? card({ icon: "terminal", title: "Tools Hangar ran", tag: 3, body: tbl(["Command", "Ran", "Result", ["When", "nw"]], [[html`<span class="mono">gh_pr_view</span>`, html`<span class="mono">gh pr view 4711 --repo example/lumen</span>`, pill("exit 0 · 3.1 KB", "ok"), "14:02"], [html`<span class="mono">gh_run_log</span>`, html`<span class="mono">gh run view 1189 --repo example/lumen --log</span>`, pill("exit 1", "bad"), "14:03"], [html`<span class="mono">gh_pr_view</span>`, html`<span class="muted">refused: repo must match ^example/[a-z-]+$</span>`, pill("refused", "warn"), "14:04"]]), note: "Hangar ran these for the run, outside its sandbox, with the program's own credentials; the run only saw the output." }) : ""}
-    ${opts.precedents ? precedentsCard(opts.precedents === "none") : ""}
+    ${opts.precedents ? precedentsCard(opts.precedents) : ""}
     ${lookups ? card({ icon: "layers", title: "Knowledge it looked up", tag: 4, aside: "lumen-repo at generation 42",
       body: tbl(["Call", "Looked at", "Result", ["When", "nw"]], [
         [html`<span class="mono">prefetch</span>`, html`<span class="muted">a query of 41 characters</span>`, "5 sections", "6m"],
@@ -295,6 +299,7 @@ view("runs", {
     eval: { label: "An eval run (#3): opened from the Evals card", sel: true, covers: ["eval pill", "Retry and Re-run off", "nothing acted on", "not in the Runs list"], render: () => page("all", "r6", { eval: true }) },
     precedents: { label: "Your earlier decisions on similar cases, given to the run", sel: true, tall: true, covers: ["Run.context.precedents", "your own words, as you wrote them", "only decisions with your words", "the same automation only"], render: () => page("all", "r2", { precedents: "some" }) },
     "precedents-none": { label: "No earlier decision close enough: the card says so", sel: true, covers: ["an empty list"], render: () => page("all", "r2", { precedents: "none" }) },
+    "precedents-gone": { label: "One decision it was given is no longer kept: counted, not shown", sel: true, covers: ["a source that no longer reads", "the prompt still has it"], render: () => page("all", "r2", { precedents: "gone" }) },
     "knowledge-lookups": { label: "What a run looked up in its knowledge packs", sel: true, tall: true, covers: ["knowledge.jsonl: keys and generations, never text", "the snapshot it read"], render: () => page("all", "r2", { lookups: true }) },
     tripwire: { label: "Tripped: possible prompt injection, automation held", sel: true, tall: true, covers: ["signals judged from tool calls", "evidence as plain text", "held pill", "auto draft held", "Not an attack / Keep held"], render: () => page("all", "r9") },
     "tripwire-released": { label: "Not an attack: hold lifted, draft still waits", sel: true, covers: ["POST /runs/:id/tripwire {verdict}", "item done", "flag cleared"], render: () => { page("all", "r9", { released: true }); toasts([["Hold lifted on issue-triage · its draft waits in the Inbox", "ok", "Open"]]); } },
