@@ -563,7 +563,9 @@ await scenario(17, "Knowledge lookup: an incremental index, no symlink followed,
   check(again.status === 200 && again.json.made === 1, "only the changed document is derived again", JSON.stringify(again.json));
   check((await s.get("/audit?limit=50")).some((a) => a.action === "knowledge.derived" && a.actor === "me"), "audited as yours");
   const looked = (await s.get(`/runs/${run.id}`)).lookups;
-  check(looked.length === 3 && !JSON.stringify(looked).includes("max_batch_size"), "the run page lists the lookups, never the query", JSON.stringify(looked));
+  // Hangar's own search for the run's input comes first (prefetch), then the run's three calls.
+  const own = looked.filter((l) => l.tool !== "prefetch");
+  check(looked[0]?.tool === "prefetch" && own.length === 3 && !JSON.stringify(looked).includes("max_batch_size"), "the run page lists the lookups, never the query", JSON.stringify(looked));
   rmSync(join(src, "db.md"));
   // Code files by symbol (#15 slice 5): the function is its own section, and a search finds it there.
   const code = await s.get("/knowledge/lumen-repo/search?q=max_jobs_per_loop");
