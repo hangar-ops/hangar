@@ -1004,8 +1004,24 @@ impl RunEngine {
             crate::confinement::denials(self.inner.layout.root(), &reg.settings, &r.automation.spec.capabilities.secrets, Some(&live));
         let secrets = crate::workspace::secret_paths(&denials);
         let system = prompt::system_prompt(&r, &actions, exec_spec.agent());
-        let mut task = prompt::task_prompt(&r, run, case.as_ref(), &history, &workdir);
-        let asked;
+        // Knowledge lookup (#15): a snapshot of only the packs it links, made before the prompt is written, so the
+        // search Hangar runs for its input reads exactly what the run will.
+        let program = std::env::current_exe().map_err(|e| ExecError::Spawn(format!("cannot find the hangar program: {e}")))?;
+        let lookup: Vec<&hangar_core::registry::Knowledge> = r.knowledge.iter().copied().filter(|k| k.spec.access.lookup()).collect();
+        let knowledge_server = self
+            .prepare_lookup(&run.id, &lookup, program.clone())
+            .await
+            .map_err(|e| ExecError::Spawn(format!("cannot prepare the run's knowledge lookup: {e}")))?;
+        let found = match (&knowledge_server, crate::kindex::prefetch_words(run)) {
+            (Some(server), Some(words)) => {
+                let (spec, now) = (server.spec.clone(), self.now());
+                tokio::task::spawn_blocking(move || crate::kindex::prefetch(&spec, &words, now)).await.ok().flatten()
+            }
+            _ => None,
+        };
+        let mut task = prompt::task_prompt_with(&r, run, case.as_ref(), &history, &workdir, found.as_deref());
+        // What it is asked, for a later run that may take its answer: the knowledge as its own snapshot holds it.
+        let asked = self.reuse_refusal(run).is_none().then(|| self.asked_of_snapshot(&r, run, &system, &lookup)).flatten();
         let previous = match &run.context.rerun_of {
             Some(prev) => self.inner.store.get_run(prev).await.ok(),
             None => None,
@@ -1088,18 +1104,9 @@ impl RunEngine {
                 let hangar_tools: Vec<&hangar_core::hangar_tool::HangarTool> =
                     r.automation.spec.capabilities.tools.iter().filter_map(|t| t.hangar()).collect();
                 let parent: Vec<(String, String)> = hangar_core::secrets::env_vars();
-                let program = std::env::current_exe().map_err(|e| ExecError::Spawn(format!("cannot find the hangar program: {e}")))?;
-                g.tools_server = crate::tools::prepare(self.inner.layout.root(), &run.id, &hangar_tools, &parent, program.clone())
+                g.tools_server = crate::tools::prepare(self.inner.layout.root(), &run.id, &hangar_tools, &parent, program)
                     .map_err(|e| ExecError::Spawn(format!("cannot prepare the run's Hangar-run tools: {e}")))?;
-                // Knowledge lookup (#15): a snapshot of only the packs it links.
-                let lookup: Vec<&hangar_core::registry::Knowledge> =
-                    r.knowledge.iter().copied().filter(|k| k.spec.access.lookup()).collect();
-                g.knowledge_server = self
-                    .prepare_lookup(&run.id, &lookup, program)
-                    .await
-                    .map_err(|e| ExecError::Spawn(format!("cannot prepare the run's knowledge lookup: {e}")))?;
-                // What it is asked, for a later run that may take its answer: the knowledge as its own snapshot holds it.
-                asked = self.reuse_refusal(run).is_none().then(|| self.asked_of_snapshot(&r, run, &system, &lookup)).flatten();
+                g.knowledge_server = knowledge_server;
                 g
             },
             schema: run_result_schema(),

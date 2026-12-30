@@ -866,6 +866,7 @@ Hangar indexes `git` and `dir` sources as documents and their sections: one sect
 - **When a file stays whole:** when it has fewer than two symbols, or more than 2,000.
 - **What `knowledge_get` returns:** on a code file's document key, the whole file, its sections in order; a section's key returns just that symbol. The text is at most 8 KB, or 32 KB when the run asks with `full: true`. A longer text ends with a note giving the offset to go on from (`from`) and, for a code file, how many sections it has, to open one by its key instead.
 - **Search:** keeps at most 3 hits from one document, so one file's functions never fill a page.
+- **Searched before it starts:** a run that looks knowledge up starts with the 5 sections that best match its input (the text of its inputs, numbers and other values left out, or else its event's title; the first 200 characters, as any search), found by the same search in its own snapshot and given as pack data, so it can read one straight away instead of searching first (measured on 30 questions: 0.7 fewer turns and a second less per answer, the same answers). The run page lists it with its lookups as `prefetch`; finding nothing adds nothing to the prompt and is no knowledge gap.
 - **Links:** a Markdown link into a code file names the file, and an anchor like `#L10` is ignored.
 - **After an upgrade:** files already indexed are split again quietly. This is not a change, so `knowledge_changed_since` and derived values are untouched, and it covers at most 2,000 files per refresh.
 
