@@ -102,6 +102,11 @@ pub struct AutomationSpec {
     /// once after each change to what its runs see (`on_change`).
     #[serde(default, skip_serializing_if = "EvalsMode::is_manual")]
     pub evals: EvalsMode,
+    /// Whether a manual run asked exactly what an earlier one was, while nothing that run could read has
+    /// changed, gets that run's answer instead of a new one (on by default, in a home with `reads: granted` only; see
+    /// `hangar_engine::reuse`).
+    #[serde(default = "enabled_default", skip_serializing_if = "is_true")]
+    pub reuse_answers: bool,
 }
 
 crate::str_enum! {
@@ -112,6 +117,10 @@ crate::str_enum! {
         Manual => "manual",
         OnChange => "on_change",
     }
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 impl EvalsMode {

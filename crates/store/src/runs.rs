@@ -38,6 +38,12 @@ const IDS_PER_QUERY: usize = 500;
 
 pub(crate) const COLUMNS: &str = "id, automation_id, case_id, trigger, title, status, closure, summary, error, inputs, event, findings, cost_usd, created_at, started_at, finished_at, agent, model, tokens, steps, deadline, context, eval_set, stop, kind";
 
+/// A field of a run's `context` in SQL, `NULL` for a row whose context is not JSON: one damaged row never fails a
+/// query over the others.
+pub(crate) fn context_field(name: &str) -> String {
+    format!("(CASE WHEN json_valid(context) THEN json_extract(context, '$.{name}') END)")
+}
+
 pub(crate) fn from_row(r: &Row<'_>) -> rusqlite::Result<Run> {
     Ok(Run {
         id: r.get("id")?,
@@ -224,6 +230,38 @@ impl Store {
             let mut stmt = c.prepare(&sql)?;
             let rows = stmt.query_map(params_from_iter(args), from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows)
+        })
+        .await
+    }
+
+    /// The newest succeeded real runs of `automation_id` asked exactly `answer_key` (`RunContext::answer_key`), at most
+    /// `limit`: the runs whose answer a new run may take (`hangar_engine::reuse`).
+    pub async fn answer_sources(&self, automation_id: &str, answer_key: &str, limit: usize) -> Result<Vec<Run>> {
+        let (a, k) = (automation_id.to_string(), answer_key.to_string());
+        self.call(move |c| {
+            let mut q = c.prepare(&format!(
+                "SELECT {COLUMNS} FROM runs WHERE automation_id = ?1 AND kind = 'real' AND status = 'succeeded'
+                 AND {} = ?2 ORDER BY created_at DESC, id DESC LIMIT ?3",
+                context_field("answer_key")
+            ))?;
+            Ok(q.query_map(params![a, k, limit as i64], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+    }
+
+    /// Whether the owner did `run_id`, a run of `automation_id`, again: a Re-run of it, or its Retry.
+    pub async fn run_redone(&self, automation_id: &str, run_id: &str) -> Result<bool> {
+        let (a, id) = (automation_id.to_string(), run_id.to_string());
+        self.call(move |c| {
+            Ok(c.query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM runs WHERE automation_id = ?1 AND {} = ?2)
+                         OR EXISTS (SELECT 1 FROM manual_retries WHERE run_id = ?2)",
+                    context_field("rerun_of")
+                ),
+                [&a, &id],
+                |r| r.get::<_, bool>(0),
+            )?)
         })
         .await
     }

@@ -149,7 +149,7 @@ export async function renderRuns(host, params) {
       return;
     }
     patch(rowsEl, runs.map((r) => row(runRing(r.status), html`<a href="${hashFor(`#/runs/${r.id}`, p.query)}">${r.title}</a>`, ago(r.created_at),
-      meta([r.waiting_for === "verify" ? html`<span class="warn">waiting for Verify safety</span>` : label(r.status), r.automation_id, label(r.trigger), retryTag(r), r.possible_injection ? html`<span class="bad">possible injection</span>` : r.status !== "queued" && r.status !== "running" && r.closure !== "closed" ? label(r.closure) : ""]), { on: r.id === p.id, id: r.id })));
+      meta([r.waiting_for === "verify" ? html`<span class="warn">waiting for Verify safety</span>` : label(r.status), r.automation_id, label(r.trigger), retryTag(r), r.context?.reused_from ? html`<span class="info">earlier answer · $0</span>` : "", r.possible_injection ? html`<span class="bad">possible injection</span>` : r.status !== "queued" && r.status !== "running" && r.closure !== "closed" ? label(r.closure) : ""]), { on: r.id === p.id, id: r.id })));
   }
 
   rowsEl.addEventListener("click", (e) => {
@@ -289,8 +289,37 @@ function tripCard(r) {
 const HOLD_HANDLERS = { review: null, release: null };
 const BLOCKED_HANDLERS = { retry: null, checks: null, recheck: null };
 
+/** A run given an earlier run's answer (`reuse_answers`): what it reused, why that was safe, and Run fresh. */
+function renderReused(el, r, back) {
+  const from = r.context.reused_from;
+  const src = `#/runs/${from.run}`;
+  setCrumbs(["Work", { label: "Runs", href: "#/runs" }, r.title]);
+  const packs = (r.context.knowledge || []).map((k) => k.id);
+  const facts = [lnk(r.automation_id, `#/automations/${r.automation_id}`), `${label(r.trigger)} run`, html`started ${ago(r.created_at, " ago")}`, "answered at once", "$0, no AI tool ran"];
+  const knowledge = packs.length ? `the same sections in ${packs.join(", ")}, ` : "";
+  const tool = TOOL_NAME[r.agent] || "the AI tool";
+  el.innerHTML = v(html`
+    ${dhead(html`${runPill(r.status)}${closurePill(r.closure)}${pill("earlier answer", "info")}`, btn("Run fresh", { icon: "refresh", data: { fresh: "1" } }), back)}
+    ${head(r.title, facts)}
+    ${alert("Answered with an earlier run's answer.", html`${lnk(html`The run ${ago(from.at, " ago")}`, src)} was asked the same, and nothing it could read has changed since: ${knowledge}the same automation, skills and guidelines, and the same ${tool} and Hangar. So Hangar gave its answer again instead of asking ${tool}${from.cost_usd != null ? html`, which cost ${usd(from.cost_usd)} that time` : ""}. Run fresh asks again.`, "info")}
+    ${r.summary ? card({ icon: "info", title: "Summary", aside: html`from ${lnk("the earlier run", src)}`, body: html`<div class="md">${md(r.summary)}</div>` }) : ""}
+    ${card({ icon: "todo", title: "Action items", body: html`<div class="empty-line">No action items.</div>` })}
+    ${Object.keys(r.inputs || {}).length ? card({ title: "Inputs and event", body: html`<div class="pad">${code(JSON.stringify({ inputs: r.inputs }, null, 2), { lang: "json" })}</div>` }) : ""}
+    ${card({ icon: "terminal", title: "Transcript", body: html`<div class="empty-line">No AI tool ran for this run. ${lnk("The earlier run", src)} has the transcript the answer came from.</div>` })}`);
+  el.querySelector("[data-fresh]")?.addEventListener("click", async (ev) => {
+    const b = ev.currentTarget;
+    if (b.disabled) return;
+    b.disabled = true;
+    try {
+      const n = await post(`/automations/${r.automation_id}/runs`, { inputs: r.inputs || {}, fresh: true });
+      toast("Asking again: this run does not reuse an earlier answer", "ok", { href: `#/runs/${n.id}`, label: "Watch it" });
+    } catch (e) { toast(e.message, "bad"); b.disabled = false; }
+  });
+}
+
 /** The run detail, shared by the runs page and deep links. */
 function renderRun(el, r, { back, keepTranscript = null }) {
+  if (r.context?.reused_from) return renderReused(el, r, back);
   // Answers that come back later (the overview, a re-check) belong to this drawing of this run only: they are
   // dropped when the pane has been drawn again, for another run or this one.
   const current = stamp(el);

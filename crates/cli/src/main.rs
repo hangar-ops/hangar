@@ -103,6 +103,9 @@ enum Command {
         /// An input as `name=value` (repeatable).
         #[arg(long = "input", short = 'i', value_parser = parse_input)]
         inputs: Vec<(String, String)>,
+        /// Ask again: no earlier run's answer is reused, even when nothing it could read has changed.
+        #[arg(long)]
+        fresh: bool,
     },
     /// Run an automation's evals (its test events in `evals/`) on its real AI
     /// tool, judge them and compare with the baseline. Nothing they draft is
@@ -345,7 +348,7 @@ async fn main() -> Result<()> {
         Command::Check { fix, yes } => check(home, fix, yes).await,
         Command::Verify { tool } => verify(home, tool).await,
         Command::Catalog { json } => catalog(home, json).await,
-        Command::Run { automation, inputs } => run(home, &automation, inputs).await,
+        Command::Run { automation, inputs, fresh } => run(home, &automation, inputs, fresh).await,
         Command::Eval { automation, names, accept, list } => {
             let failed = eval(home, &automation, &names, accept, list).await?;
             if failed {
@@ -1056,7 +1059,7 @@ async fn verify(home: PathBuf, tool: Option<Agent>) -> Result<()> {
     Ok(())
 }
 
-async fn run(home: PathBuf, automation: &str, inputs: Vec<(String, String)>) -> Result<()> {
+async fn run(home: PathBuf, automation: &str, inputs: Vec<(String, String)>, fresh: bool) -> Result<()> {
     // Ctrl+C, SIGTERM or SIGHUP stops the run and its tool, as it does under `serve` (#40 Y4-F03): the tool is in its own
     // process group, so the terminal's signal reaches only this process. Registered before anything is started, so no
     // signal meets the default action while the tool already works (#88 review, life3-1).
@@ -1066,8 +1069,16 @@ async fn run(home: PathBuf, automation: &str, inputs: Vec<(String, String)>) -> 
     let engine = Engine::builder(&home).watch_disk(true).build()?;
     engine.begin_foreground().await;
     let inputs: Map<String, Value> = inputs.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
-    let run = engine.start_run(automation, StartRun { via: Some("cli"), ..StartRun::manual(inputs) }).await?;
+    let mut req = StartRun { via: Some("cli"), ..StartRun::manual(inputs) };
+    req.context.fresh = fresh;
+    let run = engine.start_run(automation, req).await?;
     println!("Run {} started: {}", run.id, plain(&run.title));
+    if let Some(from) = &run.context.reused_from {
+        println!(
+            "Answered with the answer of run {} (asked the same, and nothing it could read has changed since). Ask again with --fresh.",
+            from.run
+        );
+    }
     let mut stop = std::pin::pin!(stop);
     let mut stopped = false;
     let run = loop {

@@ -65,6 +65,20 @@ const BLIND_SWEEP_ITEM: &str = "Could not check for processes runs left running"
 const BLIND_SWEEP_KEY: &str = "blind-sweep";
 const SAVE_RETRY_FOR: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
+/// The outward actions offered to a run of `automation_id`: every action whose policy is not `never` and whose
+/// contract allows it.
+pub(crate) fn offered_actions<'a>(
+    reg: &'a hangar_core::registry::Registry,
+    spec: &hangar_core::spec::automation::AutomationSpec,
+    automation_id: &str,
+) -> Vec<OfferedAction<'a>> {
+    reg.actions
+        .iter()
+        .map(|(id, a)| OfferedAction { id, spec: a, policy: spec.permissions.policy_for(id) })
+        .filter(|o| o.policy != Policy::Never && o.spec.contract.as_ref().is_none_or(|c| c.allows(automation_id)))
+        .collect()
+}
+
 /// How a run is being started.
 #[derive(Debug, Clone)]
 pub struct StartRun {
@@ -267,6 +281,11 @@ impl Engine {
         )
         .await;
         self.inner.bus.publish("run", Some(&run.id));
+        // Asked exactly what an earlier run was, while nothing it could read has changed: that run's answer, now.
+        if let Some(done) = self.answer_from_earlier(&run).await {
+            drop(starting);
+            return Ok(done);
+        }
         // One run of an automation at a time (#73): a pending automatic retry gives way to this run, and a
         // running one is stopped. A retry itself never does.
         if kind == RunKind::Real && req.context.auto_retry.is_none() {
@@ -743,13 +762,17 @@ impl RunEngine {
             Ok(_) => self.invoke(&run, cancel, slot.index()).await,
             Err(e) => Err(ExecError::Failed(e.to_string())),
         };
-        let (invoked, manifest) = match invoked {
-            Ok((out, dir, manifest)) => (Ok((out, dir)), Some(manifest)),
-            Err(e) => (Err(e), None),
+        let (invoked, manifest, asked) = match invoked {
+            Ok((out, dir, manifest, asked)) => (Ok((out, dir)), Some(manifest), asked),
+            Err(e) => (Err(e), None, None),
         };
         let version = version.await.ok();
         run.context.print = match (&manifest, version, why_overridden) {
             (Some(m), Some(v), None) => m.print(&v),
+            _ => None,
+        };
+        run.context.answer_key = match (&asked, &run.context.print) {
+            (Some(a), Some(p)) => Some(crate::reuse::answer_key(a, p)),
             _ => None,
         };
         let unsettled = manifest.as_ref().and_then(|m| m.unsettled.as_ref()).map(|u| u.why.as_str());
@@ -902,7 +925,7 @@ impl RunEngine {
         run: &Run,
         cancel: CancellationToken,
         slot: usize,
-    ) -> std::result::Result<(ExecOutput, RunDir, crate::manifest::Manifest), ExecError> {
+    ) -> std::result::Result<(ExecOutput, RunDir, crate::manifest::Manifest, Option<crate::reuse::Asked>), ExecError> {
         let reg = self.registry();
         // A shadow run (#48) is given the example from memory: its row only has a placeholder.
         let shadow_run;
@@ -965,12 +988,7 @@ impl RunEngine {
                 .collect(),
             None => vec![],
         };
-        let actions: Vec<OfferedAction<'_>> = reg
-            .actions
-            .iter()
-            .map(|(id, a)| OfferedAction { id, spec: a, policy: spec.permissions.policy_for(id) })
-            .filter(|o| o.policy != Policy::Never && o.spec.contract.as_ref().is_none_or(|c| c.allows(&run.automation_id)))
-            .collect();
+        let actions = offered_actions(&reg, spec, &run.automation_id);
         // It works in `live/<id>` and moves into `runs/<id>/workspace` when it
         // ends, where no other run can read it.
         let live = self.inner.layout.live_dir_in(slot, &run.id);
@@ -987,6 +1005,7 @@ impl RunEngine {
         let secrets = crate::workspace::secret_paths(&denials);
         let system = prompt::system_prompt(&r, &actions, exec_spec.agent());
         let mut task = prompt::task_prompt(&r, run, case.as_ref(), &history, &workdir);
+        let asked;
         let previous = match &run.context.rerun_of {
             Some(prev) => self.inner.store.get_run(prev).await.ok(),
             None => None,
@@ -1056,7 +1075,7 @@ impl RunEngine {
             workdir,
             run_dir: dir.root.clone(),
             prompt: task,
-            system_prompt: system,
+            system_prompt: system.clone(),
             grants: {
                 let mut g = crate::reads::planned_grants(&r, &reg.settings, denials);
                 if run.is_eval() {
@@ -1079,6 +1098,8 @@ impl RunEngine {
                     .prepare_lookup(&run.id, &lookup, program)
                     .await
                     .map_err(|e| ExecError::Spawn(format!("cannot prepare the run's knowledge lookup: {e}")))?;
+                // What it is asked, for a later run that may take its answer: the knowledge as its own snapshot holds it.
+                asked = self.reuse_refusal(run).is_none().then(|| self.asked_of_snapshot(&r, run, &system, &lookup)).flatten();
                 g
             },
             schema: run_result_schema(),
@@ -1093,7 +1114,7 @@ impl RunEngine {
         let out = self
             .metered(crate::budget::Meter(crate::budget::Kind::Run, Some(&run.automation_id), Some(&run.id)), &executor, req, cancel, sink)
             .await?;
-        Ok((out, dir, manifest))
+        Ok((out, dir, manifest, asked))
     }
 
     /// Append each transcript line to the run's file and nudge live views. A

@@ -687,7 +687,8 @@ export async function renderAutomations(host, params) {
     }
     try {
       const run = await post(`/automations/${a.id}/runs`, { inputs: values, ...body });
-      toast("Run started", "ok", { href: `#/runs/${run.id}`, label: "Watch it" });
+      if (run.context?.reused_from) toast("Answered with an earlier run's answer: nothing it could read has changed", "ok", { href: `#/runs/${run.id}`, label: "Open" });
+      else toast("Run started", "ok", { href: `#/runs/${run.id}`, label: "Watch it" });
     } catch (e) {
       toast(e.message, "bad");
     }

@@ -530,6 +530,8 @@ impl EngineBuilder {
     }
 
     pub fn build(self) -> crate::Result<Engine> {
+        // The program answer reuse keys on, read as this process starts (a rebuild later is another program).
+        crate::reuse::program();
         let layout = Layout::new(self.home);
         let registry = Registry::load(layout.root());
         let (store, kindex, derived) = match self.store {

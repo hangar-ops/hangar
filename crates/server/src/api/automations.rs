@@ -72,6 +72,8 @@ pub struct StartBody {
     /// "Run with": another AI tool and/or model for this run only.
     agent: Option<Agent>,
     model: Option<String>,
+    /// Run fresh: no earlier run's answer is reused.
+    fresh: bool,
 }
 
 pub async fn start(
@@ -80,7 +82,8 @@ pub async fn start(
     crate::extract::OptJson(b): crate::extract::OptJson<StartBody>,
 ) -> ApiResult<Run> {
     let model = b.model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
-    let req = StartRun { agent: b.agent, model, via: Some("ui"), ..StartRun::manual(b.inputs) };
+    let mut req = StartRun { agent: b.agent, model, via: Some("ui"), ..StartRun::manual(b.inputs) };
+    req.context.fresh = b.fresh;
     Ok(Json(e.start_run(&id, req).await?))
 }
 

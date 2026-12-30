@@ -131,6 +131,7 @@ limits:                                # soft limits: past one a run is only mar
   time: { soft: 20m }                  # 90s, 20m, 1h30m or seconds; wall-clock, from start to finish
 shadow: 5                              # new: `auto` drafts wait for you until 5 runs' drafts were approved as written
 evals: manual                          # manual (default) | on_change: `hangar serve` runs its evals after each change
+reuse_answers: true                    # default, only under `reads: granted`; false: a question asked again always gets a new run (see "The same question again")
 
 health:                                # extra preflight checks
   - name: Release keys reachable
@@ -278,6 +279,18 @@ Every automation should say what one piece of its work is and when that work is 
 - **Deadlines.** A run can report a deadline (`deadline: { at, what }`, such as a review being due); it is kept on the run and its case. When the work is still unfinished `remind_before_hours` before it (a draft not approved, a required item open, the latest run failed, blocked or running, or the automation paused), Hangar notifies you once and adds a required item due at the deadline.
 - **Events.** Hangar records what it did with every event: remembered on the first poll, ran, follow-up, did not match, closed its case, or skipped (its case is closed, updates are ignored, or its run could not start: then you get a required item naming why, the event keeps its content, and **Run on this** starts it once fixed; the events behind it still run, and a failure that may pass, like a storage error, is tried again on the next poll). Event titles are shown as held: invisible and reordering characters removed, one line, at most 200 characters. The automation page lists them; **Run on this** runs a remembered or unmatched one as if it were new (opening a case, so later replies are followed).
 - **Knowledge versions.** Each run records the version of every knowledge pack it read (the git commit, or a hash of a folder's files), and each pack remembers its last 7 versions.
+
+### The same question again: the earlier answer
+
+A run you start by hand that asks exactly what an earlier run asked, while nothing that run could read has changed, gets that run's answer at once instead of a new one. It costs nothing, no AI tool runs, and the run page says where the answer came from. **Run fresh** on that page (or `hangar run <id> --fresh`) asks again, and the new answer is the one given next time.
+
+- **The same question:** the same inputs, the same automation, skills and guidelines, the same actions offered, the same AI tool and model, at the same version, and the same Hangar.
+- **The same day:** an answer can depend on today's date, so one from yesterday is never given again.
+- **Nothing changed:** every file the run may read is the same (`paths` and `both` packs included), and every `lookup` pack holds the same sections and derived values, each changed when it was then. A change anywhere in a pack counts: a run can search all of it.
+- **Only in a home with `reads: granted`:** under `reads: open` (the default) a run can read any file no denial names, and Hangar cannot tell whether one of those changed.
+- **Only a run that can do nothing but answer:** started by hand (not a schedule, an event, a Retry, a Re-run or an eval, and with no note or cost cap of its own), with the tool and model its automation declares, of an automation that acts through drafts alone, reaches no host and is granted no connector (a connector's data can change at any time). While a check it needs fails, no answer is given.
+- **Only an answer is given again:** the earlier run succeeded and left nothing else, no finding, action item, draft or deadline, and showed no sign of prompt injection. An answer you asked for again with Retry or Re-run is not given again.
+- `reuse_answers: false` in `automation.yaml` turns it off for an automation whose runs should always be new.
 
 ### Budgets and the spend ledger
 

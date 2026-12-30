@@ -122,6 +122,7 @@ Runs one automation in the foreground and prints its result.
 | Flag | What it does |
 |---|---|
 | `-i`, `--input <INPUTS>` | An input as `name=value`. Repeat for more. |
+| `--fresh` | Ask again: no earlier run's answer is reused, even when nothing it could read has changed. |
 
 ```sh
 hangar run example-script

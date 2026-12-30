@@ -155,8 +155,10 @@ impl Store {
                 "SELECT {}, (SELECT count(*) FROM action_items i WHERE i.run_id = runs.id) AS n_items,
                         (SELECT count(*) FROM drafts d WHERE d.run_id = runs.id) AS n_drafts
                  FROM runs WHERE automation_id = ?1 AND (?3 = 0 OR trigger = 'schedule') AND kind = 'real' AND created_at >= ?2
+                   AND {} IS NULL -- `Run::executed`
                  ORDER BY created_at DESC, id DESC",
-                crate::runs::COLUMNS
+                crate::runs::COLUMNS,
+                crate::runs::context_field("reused_from")
             ))?;
             let rows = q.query_map(params![a, since, scheduled], |r| {
                 Ok(RunYield {

@@ -93,6 +93,7 @@ pub mod reads_scan;
 pub mod recap;
 pub mod remote;
 pub mod resolve;
+pub mod reuse;
 pub mod rhythm;
 pub mod routine;
 pub mod runner;

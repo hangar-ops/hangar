@@ -17,6 +17,11 @@ fn a_foreground_run_prints_its_status_and_summary() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
     assert!(stdout.contains("Status: succeeded") && stdout.contains("\nLooked at hangar. Everything is in order."), "{stdout}");
+    // `--fresh` asks again (a command automation never reuses an answer, so it runs either way).
+    let out =
+        Command::new(BIN).arg("--home").arg(&home).args(["run", "example-script", "--fresh", "-i", "topic=hangar"]).output().expect("run");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && stdout.contains("Status: succeeded") && !stdout.contains("Answered with the answer"), "{stdout}");
 }
 
 /// The shipped example-script pastes the topic into JSON: a quote or a

@@ -407,7 +407,7 @@ pub async fn automation_reads(
     let since = now - Duration::days(WINDOW_DAYS);
     let files: Vec<PathBuf> = runs
         .into_iter()
-        .filter(|r| r.agent.is_some() && r.created_at >= since)
+        .filter(|r| r.agent.is_some() && r.executed() && r.created_at >= since)
         .map(|run| reg.layout.run_dir(&run.id).join(crate::workspace::TRANSCRIPT_FILE))
         .collect();
     let (reg, id) = (reg.clone(), id.to_string());

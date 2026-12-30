@@ -1216,6 +1216,18 @@ await step("runs-succeeded", async () => {
   await b.eval("[...document.querySelectorAll('.card')].find((c) => c.textContent.includes('Tools Hangar ran')).scrollIntoView({ block: 'center' })");
   await shoot("runs-tools");
 });
+// Answer reuse: a question asked again while nothing it could read changed gets the earlier answer, and Run fresh asks again.
+await step("runs-reused", async () => {
+  const runs = await api("GET", "/runs?limit=100");
+  const reused = runs.find((r) => r.context?.reused_from);
+  if (!reused) throw new Error("the demo's reused answer is missing");
+  await go(`#/runs/${reused.id}`);
+  await expect(() => b.eval("document.body.textContent.includes(\"Answered with an earlier run's answer.\") && !!document.querySelector('[data-fresh]')"), "the reused answer says where it came from");
+  await shoot("runs-reused");
+  await go("#/runs");
+  await expect(() => b.eval("document.body.textContent.includes('earlier answer')"), "the list marks it");
+  await shoot("runs-reused-list");
+});
 // #40 WEB-F05: a long finished transcript is paged through, not cut at the
 // server's first page; past the viewer's cap it says it was cut.
 const longTranscript = async (re, count) => {

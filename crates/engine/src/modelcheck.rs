@@ -489,7 +489,7 @@ impl<S: crate::Scope> Engine<S> {
         let after = rate(&decisions.iter().filter(|(_, w)| *w >= at).take(an::MEASURE_WINDOW).collect::<Vec<_>>());
         let outcome = an::judge(before, after, self.now() - at > chrono::Duration::days(an::MEASURE_DAYS));
         let f = hangar_store::RunFilter { automation_id: Some(s.automation_id.clone()), limit: Some(500), ..Default::default() };
-        let runs = self.inner.store.list_runs(f).await.ok()?;
+        let runs: Vec<Run> = self.inner.store.list_runs(f).await.ok()?.into_iter().filter(Run::executed).collect();
         let month = at - chrono::Duration::days(30);
         let costs = |keep: &dyn Fn(&Run) -> bool| runs.iter().filter(|r| keep(r)).filter_map(|r| r.cost_usd).collect::<Vec<f64>>();
         Some(ModelMeasure {

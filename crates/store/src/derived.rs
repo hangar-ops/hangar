@@ -287,6 +287,29 @@ impl DerivedStore {
         })
     }
 
+    /// A hash of the values of `pack` a run can read (those with text, as `copy_into` copies them), with the generation
+    /// each was made at.
+    pub fn digest(&self, pack: &str) -> Result<String> {
+        use sha2::Digest as _;
+        self.with(|c| {
+            let mut h = sha2::Sha256::new();
+            let mut q = c.prepare(
+                "SELECT name, key, inputs_hash, text, generation FROM kn_derived WHERE pack = ?1 AND text <> '' ORDER BY name, key",
+            )?;
+            let mut rows = q.query([pack])?;
+            while let Some(r) = rows.next()? {
+                for i in 0..4 {
+                    let v: String = r.get(i)?;
+                    h.update((v.len() as u64).to_le_bytes());
+                    h.update(v.as_bytes());
+                }
+                // A run is told when a value was made against its document's changes.
+                h.update(r.get::<_, i64>(4)?.to_le_bytes());
+            }
+            Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+        })
+    }
+
     /// A run's snapshot of values, opened read-only.
     pub fn open_read_only(path: &Path) -> Result<DerivedStore> {
         let conn =
@@ -316,6 +339,20 @@ mod tests {
     }
 
     /// #40 Z4-F04: a value forgotten or removed is in neither the file nor its log.
+    #[test]
+    fn a_digest_follows_the_values_a_run_can_read() {
+        let d = DerivedStore::in_memory().expect("store");
+        let empty = d.digest("p").expect("digest");
+        d.put(&value("0/a.md", "one")).expect("put");
+        let one = d.digest("p").expect("digest");
+        assert_ne!(one, empty);
+        d.fail("p", "summary", "0/b.md", "no answer", Utc::now()).expect("fail");
+        assert_eq!(d.digest("p").expect("digest"), one, "a value with no text is not read by a run");
+        d.put(&value("0/a.md", "two")).expect("put");
+        assert_ne!(d.digest("p").expect("digest"), one);
+        assert_eq!(d.digest("other").expect("digest"), empty, "another pack's values do not count");
+    }
+
     #[test]
     fn forgotten_values_leave_no_text_in_the_database_files() {
         let t = tempfile::tempdir().expect("tempdir");

@@ -690,6 +690,41 @@ impl KnowledgeIndex {
         })
     }
 
+    /// A hash of what a run can read of `pack` now, or `None` when it was never indexed: every live node's key, kind,
+    /// title, text (its hash), place in its document and the generation it last changed in, and every removed node's key and the generation
+    /// it went in. Any change to the pack changes it (a run can search every section), and so does the same text
+    /// reached another way (changed and changed back, the pack indexed again from scratch): a run is shown when each
+    /// section changed.
+    pub fn content_digest(&self, pack: &str) -> Result<Option<String>> {
+        use sha2::Digest as _;
+        self.with(|c| {
+            if c.query_row("SELECT 1 FROM kn_packs WHERE pack = ?1", [pack], |_| Ok(())).optional()?.is_none() {
+                return Ok(None);
+            }
+            let mut h = sha2::Sha256::new();
+            let mut q = c.prepare(
+                "SELECT key, kind, title, hash, changed_gen, ifnull(deleted_gen, -1), ord FROM kn_nodes WHERE pack = ?1 ORDER BY key",
+            )?;
+            let mut rows = q.query([pack])?;
+            while let Some(r) = rows.next()? {
+                let gone: i64 = r.get(5)?;
+                let texts: &[usize] = if gone >= 0 { &[0] } else { &[0, 1, 2, 3] };
+                for &i in texts {
+                    let v: String = r.get(i)?;
+                    h.update((v.len() as u64).to_le_bytes());
+                    h.update(v.as_bytes());
+                }
+                let changed: i64 = if gone >= 0 { gone } else { r.get(4)? };
+                // Its place in the document: sections moved show in a new order.
+                let ord: i64 = if gone >= 0 { -1 } else { r.get(6)? };
+                h.update(gone.to_le_bytes());
+                h.update(changed.to_le_bytes());
+                h.update(ord.to_le_bytes());
+            }
+            Ok(Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect()))
+        })
+    }
+
     /// Copy only `packs` into a new database at `dest` (0600), for one run.
     pub fn snapshot(&self, dest: &Path, packs: &[String]) -> Result<()> {
         let _ = std::fs::remove_file(dest);
@@ -908,6 +943,38 @@ mod tests {
         drop(ix);
         let v: i64 = Connection::open(&path).expect("open").query_row("PRAGMA user_version", [], |r| r.get(0)).expect("v");
         assert_eq!(v, VERSION);
+    }
+
+    #[test]
+    fn a_pack_digest_follows_what_a_run_can_read_of_it() {
+        let ix = KnowledgeIndex::in_memory().expect("index");
+        assert_eq!(ix.content_digest("p").expect("digest"), None, "never indexed");
+        ix.set_pack(&PackIndex { pack: "p".into(), generation: 1, ..Default::default() }).expect("pack");
+        ix.apply("p", 1, &[text("0/a.md", "# A\none\n")]).expect("apply");
+        let first = ix.content_digest("p").expect("digest").expect("indexed");
+        ix.apply("p", 2, &[text("0/a.md", "# A\ntwo\n")]).expect("change");
+        let changed = ix.content_digest("p").expect("digest").expect("indexed");
+        assert_ne!(first, changed);
+        ix.apply("p", 3, &[text("0/a.md", "# A\none\n")]).expect("back");
+        let back = ix.content_digest("p").expect("digest").expect("indexed");
+        assert_ne!(back, first, "the same text changed at another generation: a run is shown when it changed");
+        ix.apply("p", 4, &[text("0/b.md", "# B\nnew\n")]).expect("added");
+        let added = ix.content_digest("p").expect("digest").expect("indexed");
+        assert_ne!(added, back, "a new file");
+        ix.apply("p", 5, &[DocChange::Removed { key: "0/b.md".into() }]).expect("removed");
+        let removed = ix.content_digest("p").expect("digest").expect("indexed");
+        assert_ne!(removed, back, "a removed file is listed as gone");
+        assert_eq!(ix.content_digest("p").expect("digest"), Some(removed.clone()), "the same pack, the same digest");
+        // Two sections swapped: the same texts, in a new order a run reads them in.
+        ix.apply("p", 6, &[text("0/c.md", "# One\nfirst\n# Two\nsecond\n")]).expect("c");
+        let ordered = ix.content_digest("p").expect("digest").expect("indexed");
+        ix.apply("p", 7, &[text("0/c.md", "# Two\nsecond\n# One\nfirst\n")]).expect("swapped");
+        assert_ne!(ix.content_digest("p").expect("digest").expect("indexed"), ordered, "moved sections");
+        let now = ix.content_digest("p").expect("digest").expect("indexed");
+        let t = tempfile::tempdir().expect("tempdir");
+        ix.snapshot(&t.path().join("s.db"), &["p".into()]).expect("snapshot");
+        let ro = KnowledgeIndex::open_read_only(&t.path().join("s.db")).expect("ro");
+        assert_eq!(ro.content_digest("p").expect("digest").expect("indexed"), now, "a run's snapshot reads the same");
     }
 
     #[test]

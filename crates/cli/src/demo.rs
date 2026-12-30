@@ -277,6 +277,8 @@ pub async fn seed(engine: &Engine, with_running: bool) -> Result<Seeded> {
     review_costs(engine).await?;
     // A routine (#77): the docs link check, started by hand at about nine on eleven weekdays.
     routines(engine).await?;
+    // A question asked twice while nothing it could read changed: the second run got the first one's answer.
+    reused_answer(engine).await?;
 
     // The digest's week notes you approved ten times without a change (#44):
     // Hangar offers to let them send on their own.
@@ -777,6 +779,61 @@ async fn routine(engine: &Engine, id: &str, title: &str, agent: Option<Agent>, i
             .await?;
     }
     engine.suggest_routine(id).await?;
+    Ok(())
+}
+
+/// A team note asked for an hour ago and again five minutes ago, with nothing it could read changed in between:
+/// the second run is the first one's answer, given again at no cost (`reuse_answers`). Seeded as records, like the
+/// other history here: the demo home stays on `reads: open` for its reads steps, and the engine reuses answers only
+/// under `reads: granted`, where these are the rows it writes (the first run's key, the second's `reused_from`).
+async fn reused_answer(engine: &Engine) -> Result<()> {
+    use hangar_core::enums::{Closure, TriggerKind};
+    let now = chrono::Utc::now();
+    let run = |at: chrono::DateTime<chrono::Utc>, took: chrono::Duration| hangar_core::model::Run {
+        id: hangar_core::model::new_id(),
+        automation_id: "team-note".into(),
+        case_id: None,
+        trigger: TriggerKind::Manual,
+        title: "Weekly team note: year in review".into(),
+        status: RunStatus::Succeeded,
+        closure: Closure::Closed,
+        summary: Some(hangar_core::outside::Outside::new(
+            "The year's highlight: the storage split landed in **3.2**, and the scheduler is twice as fast on large Dags.".into(),
+        )),
+        error: None,
+        inputs: json!({ "week": "year in review" }),
+        event: None,
+        findings: vec![],
+        cost_usd: None,
+        agent: Some(Agent::Claude),
+        model: Some("opus".into()),
+        tokens: None,
+        steps: ["Pick the week's highlight", "Write the note"]
+            .iter()
+            .map(|t| hangar_core::result::StepReport {
+                title: (*t).into(),
+                status: hangar_core::result::StepStatus::Done,
+                note: String::new(),
+            })
+            .collect(),
+        deadline: None,
+        context: Default::default(),
+        created_at: at,
+        started_at: Some(at),
+        finished_at: Some(at + took),
+        kind: hangar_core::model::RunKind::Real,
+        eval: None,
+        stop: None,
+    };
+    let mut first = run(now - chrono::Duration::hours(1), chrono::Duration::seconds(48));
+    first.cost_usd = Some(0.04);
+    first.context.answer_key = Some(format!("{:064x}", 0x5eed_u64));
+    let mut again = run(now - chrono::Duration::minutes(5), chrono::Duration::milliseconds(200));
+    again.cost_usd = Some(0.0);
+    again.context.reused_from =
+        Some(hangar_core::model::ReusedFrom { run: first.id.clone(), cost_usd: first.cost_usd, at: first.created_at });
+    engine.store().save_run(first).await?;
+    engine.store().save_run(again).await?;
     Ok(())
 }
 

@@ -269,8 +269,9 @@ async fn a_manual_run_and_its_draft_flow_through_the_api() {
         "action_items": [{ "title": "Thank the RM", "priority": "optional", "owner": "me" }],
         "drafts": [{ "action": "reply", "body": "+1" }]
     }));
-    let (s, run) = a.send("POST", "/api/automations/vote/runs", Some(json!({ "inputs": {} }))).await;
+    let (s, run) = a.send("POST", "/api/automations/vote/runs", Some(json!({ "inputs": {}, "fresh": true }))).await;
     assert_eq!(s, StatusCode::OK, "{run}");
+    assert_eq!(run["context"]["fresh"], true, "Run fresh reaches the run");
     let id = run["id"].as_str().expect("id").to_string();
     let mut detail = Value::Null;
     for _ in 0..3000 {

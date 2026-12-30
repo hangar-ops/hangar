@@ -159,6 +159,12 @@ impl Run {
     pub fn is_eval(&self) -> bool {
         !self.kind.is_real()
     }
+
+    /// Whether an AI tool or program really ran for it: not a run given an earlier run's answer. Only an executed
+    /// run measures anything (its cost, time, steps or what it read).
+    pub fn executed(&self) -> bool {
+        self.context.reused_from.is_none()
+    }
 }
 
 /// A thread of related runs (one mailing-list thread, one PR), so follow-ups
@@ -241,6 +247,27 @@ pub struct RunContext {
     /// Where it stands in a chain of automatic retries (#73).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_retry: Option<AutoRetry>,
+    /// What it was asked, as answer reuse compares it (`hangar_engine::reuse`): set on a run whose answer a later
+    /// run may take, when it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_key: Option<String>,
+    /// The earlier run whose answer it gave, instead of running an AI tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reused_from: Option<ReusedFrom>,
+    /// The owner asked for a new answer (Run fresh, `hangar run --fresh`): no earlier one is reused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
+}
+
+/// The earlier run a reused answer came from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReusedFrom {
+    pub run: String,
+    /// What that run cost, the saving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    /// When that run started.
+    pub at: DateTime<Utc>,
 }
 
 /// What Hangar did with one event from an event source.

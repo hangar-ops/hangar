@@ -100,6 +100,7 @@ async fn measured(store: &Store, reg: &Registry, id: &str, now: chrono::DateTime
         .into_iter()
         .filter(|r| {
             r.stop.is_none()
+                && r.executed()
                 && !r.is_eval()
                 && r.started_at.is_some()
                 && r.finished_at.is_some()

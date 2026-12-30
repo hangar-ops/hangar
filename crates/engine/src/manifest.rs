@@ -492,7 +492,7 @@ impl<S: crate::Scope> Engine<S> {
         // warnings) decides nothing about what a run does.
         defs.insert(
             "automation".to_string(),
-            json_hash(&r.automation.spec, &["permissions", "autopilot", "send_after", "shadow", "analyse", "limits"]),
+            json_hash(&r.automation.spec, &["permissions", "autopilot", "send_after", "shadow", "analyse", "limits", "reuse_answers"]),
         );
         defs.insert("runbook".into(), hash_hex(r.automation.runbook.as_deref().unwrap_or_default().as_bytes()));
         for g in &r.guidelines {
