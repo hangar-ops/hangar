@@ -50,6 +50,7 @@ const GOES_IN = [
   [mono("automation.yaml"), "and the runbook"],
   [mono("skills/triage-issue/"), "its own skill, 2 files"],
   [mono("guidelines/learned.md"), "what it learned from your decisions"],
+  [html`${mono("decision_table")} in automation.yaml`, "3 rules in your own words, made from your decisions"],
   [mono("bin/list-issues.py"), "a program it ships (runs as you)"],
 ];
 const SHARED_IN = [
@@ -187,11 +188,14 @@ function reviewBody(o = {}) {
     ${sec("Needs from this home", "Hangar never creates these", html`<div class="stack tight">
       ${o.noConn ? html`<div class="imp-row">${checkRing("fail")}<div class="imp-what"><b>Connector ${mono("github")} is not set up here</b><div class="sub2">The grant above is still offered. The automation arrives with a problem until you add the connector in Connectors.</div></div></div>` : html`<div class="imp-row">${checkRing("pass")}<div class="imp-what"><b>Connector ${mono("github")}</b><div class="sub2">set up here</div></div></div>`}
       <div class="imp-row">${checkRing("warn")}<div class="imp-what"><b>Profile key ${mono("email")} is missing</b><div class="sub2">The instructions use {{profile.email}}. Add it in Settings before it runs.</div></div></div>
+      ${o.reads ? html`<div class="imp-row">${checkRing("pass")}<div class="imp-what"><b>Reads your profile: ${mono("name")}, ${mono("team")}</b><div class="sub2">set up here; their values are put into its instructions and stay on this machine</div></div></div>` : ""}
       <div class="imp-row">${checkRing("warn")}<div class="imp-what"><b>It asks for Codex, which is not ready here</b><div class="sub2">${check("Run it on my default, Claude Code, instead", true)}<span class="muted"> Refused if it would drop the budget cap of $0.50 a run.</span></div></div></div>
       <div class="imp-row">${checkRing("pass")}<div class="imp-what"><b>Claude Code</b><div class="sub2">ready: its one agent action, ${mono("github-comment")}, is sent through it</div></div></div>
     </div>`)}
 
     ${sec("Instructions it brings", "shown whole; they steer drafts, never what it may do", html`<div class="stack tight">
+      ${o.reads ? fold("Decision table", "2 rows, told to its runs as rules; shown whole", html`<div class="pad">${code('decision_table:\n  - about: [security]\n    outcome: tell\n    words: "Point to the private security address."\n  - about: [release]\n    action: github-comment\n    outcome: hold\n    words: "Release comments wait for me."', { lang: "yaml", copy: false })}</div>`) : ""}
+      ${o.reads ? html`<div class="imp-row">${checkRing("info")}<div class="imp-what"><b>Draft check is on</b><div class="sub2">one more AI call per run with drafts, on your default AI tool; it only holds drafts for you</div></div></div>` : ""}
       ${fold("Steps", "3 steps", html`<div class="pad md"><ol><li>Read the issue the event names.</li><li>Look up similar issues in Project docs.</li><li>Draft one short comment with ${"github-comment"}.</li></ol></div>`)}
       ${fold("Skill: Triage an issue", html`local · ${mono("skills/triage-issue/")} · 2 files`, html`<div class="pad">${code("---\nname: Triage an issue\ndescription: Decide if an issue is a duplicate, a question or a bug.\n---\n\nRead the issue, then look for the same words in Project docs.", { lang: "text", copy: false })}</div>`)}
       ${clash ? html`${imp(html`Skill ${mono("check-duplicates")} differs from yours`, "The bundle's copy is kept as this automation's own. Your global skill is not touched.", { on: true, disabled: true })}${choice("skill", [["Keep the bundle's copy as this automation's own", "Default. It reads its local copy first; the automation file needs no edit.", true], ["Use yours", "Shows a diff of the two first.", false]])}` : ""}
@@ -269,6 +273,7 @@ view("export", {
     "review-missing-connector": { label: "Review: the connector is not set up here", sel: true, tall: true, narrow: true, covers: ["grant still offered", "links to connector:x shows as a problem"], render: A(() => reviewDialog({ noConn: true })) },
     "review-clash": { label: "Review: the id is taken, and a skill, guideline, pack and action differ from yours", sel: true, tall: true, narrow: true, covers: ["new id suggested", "local copy by default", "use yours or add as <id>-2", "nothing overwritten"], render: A(() => reviewDialog({ clash: true })) },
     "review-every-file": { label: "Review: every file the bundle writes is shown whole, a long script too, nothing cut", sel: true, tall: true, narrow: true, covers: ["every non-definition file listed, collapsed, with size", "scripts whole", "hangar import prints them too"], render: A(() => reviewDialog({ everyFile: true })) },
+    "review-rules-and-profile": { label: "Review: the decision table and draft check it brings, and the profile keys it reads", sel: true, tall: true, narrow: true, covers: ["decision_table shown whole", "draft_check noted", "needs.profile listed even when set up"], render: A(() => reviewDialog({ reads: true })) },
     "review-blocked": { label: "Review: the event source is unticked, so Import is off and says why", sel: true, tall: true, narrow: true, covers: ["a required program left out disables Import"], render: A(() => reviewDialog({ blocked: true, runsOn: false })) },
     stale: { label: "Stale: your home changed since the review, nothing written", sel: true, narrow: true, covers: ["plan recomputed under the lock", "hash differs"], render: A(staleDialog) },
     imported: { label: "Imported, paused: what is left to do before resuming", sel: true, tall: true, covers: ["paused before any file exists", "pack held for Reindex", "needs", "no command run"], render: A(() => toasts([["Imported Issue watch, paused: 11 files written.", "ok", "Undo"]]), { imported: true, undoCard: UNDO(), cards: NEXT }) },
