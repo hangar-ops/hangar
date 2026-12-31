@@ -861,7 +861,10 @@ async fn init(home: &std::path::Path, yes: bool, no_setup: bool) -> Result<()> {
         );
         return Ok(());
     }
+    // Its starter tries start runs and the AI tools: `first_run::run` registers the home as working for the tries alone
+    // (not for its prompts), and the programs are recorded from here (#108 RG-F01).
     let engine = Engine::builder(home).build().with_context(|| format!("cannot open {}", home.display()))?;
+    engine.begin_foreground().await;
     first_run::run(&engine, &mut std::io::stdin().lock(), &mut std::io::stdout(), yes).await
 }
 
@@ -1010,10 +1013,25 @@ async fn catalog(home: PathBuf, json: bool) -> Result<()> {
 /// where drafts go) before it exits.
 const FOREGROUND_DRAIN: Duration = Duration::from_secs(120);
 
+/// What every command that can start a run or an AI tool does first (#108 RG-F01): registers the home as working, for as
+/// long as the returned lock lives, so `serve`'s sweep never takes its runs for a dead process's (#40 Y4-F02), then builds
+/// the engine and records the programs it starts, so a restart stops what a crash left (#88 T10-F012). The lock is held
+/// before the engine exists: a run it starts is never visible without it.
+async fn foreground_engine(
+    home: &std::path::Path,
+    build: impl FnOnce() -> Result<Engine>,
+) -> Result<(hangar_engine::authority::ForegroundLock, Engine)> {
+    let working = hangar_engine::authority::hold_foreground(home).await?;
+    let engine = build()?;
+    engine.begin_foreground().await;
+    Ok((working, engine))
+}
+
 async fn verify(home: PathBuf, tool: Option<Agent>) -> Result<()> {
     let engine = Engine::builder(&home).build()?;
     if let Some(agent) = tool {
-        // It starts the AI tool: recorded, so a restart stops it if this process is killed (#88 T10-F012).
+        // It starts the AI tool: registered and recorded (see `foreground_engine`).
+        let _working = hangar_engine::authority::hold_foreground(&home).await?;
         engine.begin_foreground().await;
         println!("Verifying {} (one short run in {}) …", agent.name(), home.join("state/verify").join(agent.as_str()).display());
         let v = engine.verify_agent(agent).await?;
@@ -1064,10 +1082,7 @@ async fn run(home: PathBuf, automation: &str, inputs: Vec<(String, String)>, fre
     // process group, so the terminal's signal reaches only this process. Registered before anything is started, so no
     // signal meets the default action while the tool already works (#88 review, life3-1).
     let stop = hangar_server::signal();
-    // Registered for as long as it works, so `serve` does not recover it away (#40 Y4-F02).
-    let _working = hangar_engine::authority::hold_foreground(&home).await?;
-    let engine = Engine::builder(&home).watch_disk(true).build()?;
-    engine.begin_foreground().await;
+    let (_working, engine) = foreground_engine(&home, || Ok(Engine::builder(&home).watch_disk(true).build()?)).await?;
     let inputs: Map<String, Value> = inputs.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
     let mut req = StartRun { via: Some("cli"), ..StartRun::manual(inputs) };
     req.context.fresh = fresh;
@@ -1133,11 +1148,7 @@ async fn run(home: PathBuf, automation: &str, inputs: Vec<(String, String)>, fre
 async fn eval(home: PathBuf, automation: &str, names: &[String], accept: bool, list: bool) -> Result<bool> {
     // Ctrl+C, SIGTERM or SIGHUP stops the evals' runs and their tools (#40 Y4-F03); registered before they start.
     let stop = hangar_server::signal();
-    // Registered for as long as it works, so `serve` does not recover it away (#40 Y4-F02).
-    let _working = hangar_engine::authority::hold_foreground(&home).await?;
-    let engine = Engine::builder(&home).watch_disk(true).build()?;
-    // Its runs start the AI tool: recorded, so a restart stops what a killed eval leaves (#88 T10-F012).
-    engine.begin_foreground().await;
+    let (_working, engine) = foreground_engine(&home, || Ok(Engine::builder(&home).watch_disk(true).build()?)).await?;
     let view = engine.evals_view(automation).await?;
     if list {
         if view.evals.is_empty() {
@@ -1269,6 +1280,58 @@ mod clear_gate_tests {
         assert!(ask(true, "").expect_err("refused").to_string().contains("not confirmed"));
         assert!(ask(true, "claude\n").is_err(), "another tool's name is not it");
         assert!(ask(true, " codex \n").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod foreground_tests {
+    use super::*;
+    use hangar_core::enums::{Closure, RunStatus, TriggerKind};
+
+    fn running() -> hangar_core::model::Run {
+        let now = chrono::Utc::now();
+        hangar_core::model::Run {
+            id: hangar_core::model::new_id(),
+            automation_id: "starter".into(),
+            case_id: None,
+            trigger: TriggerKind::Manual,
+            title: "try".into(),
+            status: RunStatus::Running,
+            closure: Closure::Open,
+            summary: None,
+            error: None,
+            inputs: serde_json::json!({}),
+            event: None,
+            findings: vec![],
+            cost_usd: None,
+            agent: None,
+            model: None,
+            tokens: None,
+            steps: vec![],
+            deadline: None,
+            context: Default::default(),
+            kind: hangar_core::model::RunKind::Real,
+            eval: None,
+            stop: None,
+            created_at: now,
+            started_at: Some(now),
+            finished_at: None,
+        }
+    }
+
+    /// #108 RG-F01: the engine a foreground command (`hangar init`'s starter try, `run`, `eval`) works with registers
+    /// the home first, so a second engine's sweep (`serve`'s tick) leaves its run alone; without it, the run is failed.
+    #[tokio::test]
+    async fn a_foreground_commands_run_is_not_swept_by_a_second_engine() {
+        let t = tempfile::tempdir().expect("tempdir");
+        let (working, foreground) = foreground_engine(t.path(), || Ok(Engine::builder(t.path()).build()?)).await.expect("registers");
+        let run = running();
+        foreground.store().save_run(run.clone()).await.expect("saved");
+        let serving = Engine::builder(t.path()).build().expect("engine");
+        assert_eq!(serving.sweep_orphaned_runs().await, 0, "a registered foreground command's run is alive");
+        assert_eq!(serving.store().get_run(&run.id).await.expect("run").status, RunStatus::Running);
+        drop(working);
+        assert_eq!(serving.sweep_orphaned_runs().await, 1, "once the command is gone, its run is an orphan");
     }
 }
 

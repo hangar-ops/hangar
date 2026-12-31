@@ -542,16 +542,10 @@ async fn derived_values_are_made_once_by_the_owner_and_again_only_where_inputs_c
     e.reload();
     assert!(e.index_pack("notes").await.expect("refused").refused.is_some());
     assert!(e.derived_of("notes", "0/guide.md").is_empty(), "nothing of a refused pack is served");
-    let ks = e.prepare_lookup("r10", &[&reg.knowledge["notes"]], "/bin/hangar".into()).await.expect("prepared").expect("server");
-    let spec: hangar_engine::kindex::LookupSpec = serde_json::from_slice(&std::fs::read(&ks.spec).expect("spec")).expect("json");
-    let ix = hangar_store::KnowledgeIndex::open_read_only(&spec.db).expect("snapshot");
-    let (text, err) = hangar_engine::kindex::call(
-        &spec,
-        &ix,
-        "knowledge_derived",
-        json!({ "pack": "notes", "name": "summary", "key": "0/guide.md" }).as_object().expect("object"),
-    );
-    assert!(err && text.contains("not indexed"), "{text}");
+    // A lookup-only pack that is refused has nothing to serve and no folder to fall back on: the run's start fails
+    // instead of searching an empty snapshot (#108 CR-F03).
+    let err = e.prepare_lookup("r10", &[&reg.knowledge["notes"]], "/bin/hangar".into()).await.expect_err("refused");
+    assert!(err.to_string().contains("not indexed"), "{err}");
     std::fs::remove_dir_all(r.join("automations/w")).expect("rm");
     e.reload();
     // New sources: the owner's approval covered the old ones' cost only.
@@ -950,4 +944,22 @@ async fn a_big_reference_is_searchable_a_sentence_finds_its_best_sections_and_a_
     assert!(absent.contains("marker_deep_reference"), "from the start");
     // The cut note offers it.
     assert!(near.contains("or find: the words you look for"), "{}", &near[near.len() - 300..]);
+}
+
+/// #108 CR-F03: a pack that came with an import and was never indexed waits for the owner's Reindex: a run that links it
+/// fails to start with that said, instead of searching an empty snapshot.
+#[tokio::test]
+async fn a_run_never_gets_an_empty_snapshot_of_a_held_pack() {
+    let h = harness("lookup");
+    let e = &h.e;
+    assert!(e.store().hold_knowledge("notes", chrono::Utc::now()).await.expect("held"));
+    let reg = e.registry();
+    let err = e.prepare_lookup("r1", &[&reg.knowledge["notes"]], "/bin/hangar".into()).await.expect_err("refused");
+    assert!(err.to_string().contains("waits for your Reindex"), "{err}");
+    let run = settle(e, &e.start_run("a", StartRun::manual(Map::new())).await.expect("starts").id).await;
+    assert_eq!(run.status, RunStatus::Blocked, "the health check already holds such a run back");
+    assert!(h.exec.requests().is_empty(), "the AI tool was never started");
+    // The owner's Reindex lets it go, and the next run looks it up.
+    e.reindex_pack("notes").await.expect("reindexed");
+    assert!(e.prepare_lookup("r2", &[&reg.knowledge["notes"]], "/bin/hangar".into()).await.expect("prepared").is_some());
 }

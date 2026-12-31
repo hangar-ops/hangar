@@ -551,6 +551,15 @@ impl Engine {
                 return self.scope_of(&waiting).block_unverified(waiting, why, row).await;
             }
         }
+        // A first index of a pack the run looks up, being built by another job, is waited for here too: queued, holding no
+        // slot (#108 CR-F03).
+        self.await_first_indexes(&waiting.automation_id, &cancel).await;
+        // A cancel that came during a wait is a cancel: the waits above and below end quietly when it arrives, and the
+        // slot's own select picks at random between a free slot and a cancel (#108).
+        if cancel.is_cancelled() {
+            let Ok(run) = self.inner.store.get_run(run_id).await else { return };
+            return self.scope_of(&run).cancelled_before_start(run).await;
+        }
         // A repository another running run holds is waited for here, holding no slot and no permit, so the wait keeps no
         // other automation from starting (#88 review, r10-2).
         let git_queued = match self.git_wait_before_slot(&waiting, &cancel).await {
@@ -563,10 +572,15 @@ impl Engine {
                 return self.scope_of(&run).block_before_start(run, refusal.why, &refusal.how, None).await;
             }
         };
+        if cancel.is_cancelled() {
+            let Ok(run) = self.inner.store.get_run(run_id).await else { return };
+            return self.scope_of(&run).cancelled_before_start(run).await;
+        }
         let slots = std::sync::Arc::clone(&self.inner.slots);
         let permit = tokio::select! {
-            p = slots.acquire_owned() => p.ok(),
+            biased;
             () = cancel.cancelled() => None,
+            p = slots.acquire_owned() => p.ok(),
         };
         // The slot it works in (`live/slot-<n>`), held until its folder has
         // left `live/`: a later run is denied every slot but its own.
@@ -576,8 +590,9 @@ impl Engine {
         // shares a slot, so every run is denied the other runs' folders. None free is a refusal.
         // Waiting for a slot another process still holds for a moment is cancelled like any wait.
         let taken = tokio::select! {
-            t = crate::engine::RunSlot::take(permit, &self.inner.free_slots, &self.inner.layout, run_id) => Some(t),
+            biased;
             () = cancel.cancelled() => None,
+            t = crate::engine::RunSlot::take(permit, &self.inner.free_slots, &self.inner.layout, run_id) => Some(t),
         };
         let Some(taken) = taken else { return self.scope_of(&run).cancelled_before_start(run).await };
         // A cancel that arrived as the wait gave up is a cancel, not a refusal.
@@ -1639,7 +1654,19 @@ impl RunEngine {
                     &run.automation_id,
                     "draft.proposed",
                     format!("draft:{}", d.id),
-                    json!({ "action": d.action, "policy": policy, "status": d.status, "contract": broken, "delivery": d.delivery, "shadow": d.shadow }),
+                    {
+                        let mut row = json!({ "action": d.action, "policy": policy, "status": d.status, "contract": broken, "delivery": d.delivery, "shadow": d.shadow });
+                        // A plain automatic send (no undo window) goes right after this row, so its audit must hold what
+                        // goes out: the exact text and where it goes, as every other send's row has it (#108 PR-F01).
+                        // A draft that waits holds nothing of the kind here; its own decision's row has the text.
+                        if approved && window.is_none() {
+                            row["target"] = json!(d.target);
+                            row["subject"] = json!(d.subject);
+                            row["body"] = json!(d.body);
+                            row["page"] = json!(d.page.as_ref().map(|w| json!({ "mode": w.mode, "page": w.page })));
+                        }
+                        row
+                    },
                 )
                 .await
                 .is_ok();

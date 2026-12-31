@@ -122,6 +122,26 @@ async fn links_from_your_rejections_applied_measured_and_undone() {
     assert!(audit.iter().any(|a| a.action == "definition.tuned") && audit.iter().any(|a| a.action == "definition.untuned"));
 }
 
+/// #108 RS-F02: a rejection whose decision signal could not be written still counts as the owner's (its audit row says
+/// so), so the contract tuning sees it.
+#[tokio::test]
+async fn a_rejection_whose_signal_was_not_written_still_counts_as_evidence() {
+    let h = harness();
+    let e = &h.e;
+    for i in 0..5 {
+        approve(&h, &link(i)).await;
+    }
+    let bad = draft(&h, "see https://bit.ly/x").await;
+    e.reject_draft(&bad.id, Some("spam link".into())).await.expect("rejected");
+    let bad = draft(&h, "see https://pastebin.com/y").await;
+    e.store().fail_writes(&["signals"], true).await.expect("breaks");
+    e.reject_draft(&bad.id, None).await.expect("rejected");
+    e.store().fail_writes(&["signals"], false).await.expect("heals");
+    // Suggested by the rejection itself: its audit row is written before the contract is judged.
+    let s = pending(e).await.into_iter().find(|s| s.suggestion.facet == "action.contract.links").expect("links suggested");
+    assert_eq!(s.contract.expect("view").caught.len(), 2, "both rejections count");
+}
+
 #[tokio::test]
 async fn a_phrase_you_keep_removing_max_chars_and_only_for() {
     let h = harness();

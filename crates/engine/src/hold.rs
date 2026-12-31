@@ -778,6 +778,7 @@ impl<S: crate::Scope> Engine<S> {
             ));
         }
         tokio::select! {
+            biased;
             () = cancel.cancelled() => Err(GitRefusal { cancelled: true, ..GitRefusal::new("cancelled while it waited for another run", "") }),
             () = self.inner.clock.sleep(left.min(GIT_WAIT_EVERY)) => Ok(()),
         }

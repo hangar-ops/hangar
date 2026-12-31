@@ -84,6 +84,17 @@ pub async fn run(engine: &Engine, input: &mut dyn BufRead, out: &mut dyn Write, 
             writeln!(out, "Nothing was changed. Run `hangar init` again, or use the first-run page in the app.")?;
             return Ok(());
         }
+        // The starters' tries start runs and the AI tool: the home is registered as working for them, and for them alone,
+        // so `hangar serve` in another terminal is not refused while this one waits for an answer (#108 RG-F01).
+        // `hold_foreground` waits a few seconds for a `serve` that is recovering; past that the try is skipped, never init
+        // aborted half-way with the setup unsaid.
+        let working = match hangar_engine::authority::hold_foreground(engine.layout().root()).await {
+            Ok(w) => w,
+            Err(e) => {
+                writeln!(out, "\nNothing was changed: {}. Run `hangar init` again in a moment.", safe(&e.to_string()))?;
+                return Ok(());
+            }
+        };
         engine.setup_start(tool, ids).await?;
         let mut shown = String::new();
         let view = loop {
@@ -106,6 +117,7 @@ pub async fn run(engine: &Engine, input: &mut dyn BufRead, out: &mut dyn Write, 
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         };
+        drop(working);
         if let Some(k) = view.skipped.iter().find(|k| k.tool == tool) {
             writeln!(out, "\n{name} was passed over: {}. Nothing was written. Offering the next tool.", safe(&k.reason))?;
             continue;
@@ -174,10 +186,38 @@ mod tests {
     #[derive(Debug, Default)]
     struct Judge(Mutex<HashMap<Agent, bool>>, PathBuf);
 
+    /// Per home: whether the foreground lock was held while the judge probed (the starters' setup was going).
+    static HELD_WHILE_PROBING: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+
+    /// An input that notes, at every read, whether the foreground lock is free (a prompt is being answered).
+    struct Prompts {
+        inner: std::io::Cursor<Vec<u8>>,
+        home: PathBuf,
+        free_at_read: Vec<bool>,
+    }
+
+    impl std::io::Read for Prompts {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            std::io::Read::read(&mut self.inner, buf)
+        }
+    }
+
+    impl BufRead for Prompts {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            self.free_at_read.push(hangar_engine::authority::recovery_gate(&self.home).is_ok());
+            self.inner.fill_buf()
+        }
+        fn consume(&mut self, n: usize) {
+            self.inner.consume(n);
+        }
+    }
+
     #[async_trait::async_trait]
     impl Prober for Judge {
         async fn probe(&self, _e: &Engine, agent: Agent) -> hangar_engine::Result<Verification> {
             let passes = self.0.lock().expect("lock").get(&agent).copied().unwrap_or(true);
+            let held = hangar_engine::authority::recovery_gate(&self.1).is_err();
+            HELD_WHILE_PROBING.lock().expect("lock").push((self.1.clone(), held));
             let check = |status, detail: &str| CheckResult {
                 id: "write-outside".into(),
                 category: "writes".into(),
@@ -283,6 +323,45 @@ mod tests {
         let mut out = Vec::new();
         run(e, &mut input.as_bytes(), &mut out, yes).await.expect("ran");
         String::from_utf8(out).expect("utf8")
+    }
+
+    /// #108 RG-F01: the starters' tries hold the foreground lock (so `serve` does not fail them), and nothing else does:
+    /// every prompt is answered with the lock free.
+    #[tokio::test]
+    async fn the_foreground_lock_is_held_for_the_tries_and_not_for_the_prompts() {
+        let (home, e, exec) = engine(true, false, true);
+        exec.push_json(note());
+        exec.push_json(note());
+        exec.push_json(note());
+        let mut input = Prompts {
+            inner: std::io::Cursor::new(
+                b"y
+y
+n
+n
+"
+                .to_vec(),
+            ),
+            home: home.path().to_path_buf(),
+            free_at_read: vec![],
+        };
+        let mut out = Vec::new();
+        run(&e, &mut input, &mut out, false).await.expect("ran");
+        assert!(input.free_at_read.len() >= 2 && input.free_at_read.iter().all(|f| *f), "{:?}", input.free_at_read);
+        let probes: Vec<bool> =
+            HELD_WHILE_PROBING.lock().expect("lock").iter().filter(|(p, _)| p == home.path()).map(|(_, h)| *h).collect();
+        assert!(!probes.is_empty() && probes.iter().all(|h| *h), "held while it checked the tool: {probes:?}");
+        assert!(hangar_engine::authority::recovery_gate(home.path()).is_ok(), "free once it is done");
+    }
+
+    /// #108 RG-F01: a `serve` that is recovering holds the gate; init says so and stops cleanly instead of failing.
+    #[tokio::test(start_paused = true)]
+    async fn a_serve_that_is_recovering_skips_the_try_with_a_message_and_does_not_abort_init() {
+        let (home, e, _exec) = engine(true, false, true);
+        let _recovering = hangar_engine::authority::recovery_gate(home.path()).expect("the gate");
+        let out = go(&e, "y\n", false).await;
+        assert!(out.contains("Nothing was changed") && out.contains("still starting up") && out.contains("hangar init"), "{out}");
+        assert!(!home.path().join("automations/first-pr-digest/automation.yaml").exists(), "no starter was written");
     }
 
     #[tokio::test]

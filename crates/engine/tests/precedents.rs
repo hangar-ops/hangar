@@ -197,6 +197,25 @@ async fn a_case_the_owner_closed_saying_why_comes_first_for_a_run_in_that_case()
     assert_eq!(given[0].link, format!("#/cases/{}", case.id));
 }
 
+/// #108 RS-F01: the owner's closes are read all through the window, not the newest 200 of them.
+#[tokio::test]
+async fn an_older_close_is_given_however_many_cases_were_closed_since() {
+    let h = harness();
+    let e = &h.e;
+    let now = chrono::Utc::now();
+    for i in 0..230i64 {
+        let at = now - chrono::Duration::minutes(i + 1);
+        let mut c = case(&format!("k{i}"), if i == 229 { "Lumen 3.2.0 release" } else { "Unrelated chatter about lunch" });
+        c.status = hangar_core::enums::CaseStatus::Closed;
+        let reason = if i == 229 { "Withdrawn; wait for rc2".to_string() } else { format!("noise {i}") };
+        c.closed = Some(hangar_core::model::CaseClosed { at, by: hangar_core::enums::CaseCloser::Me, reason, run_id: None });
+        e.store().save_case(c).await.expect("case");
+    }
+    let run = vote_in(&h, "Lumen 3.2.0 release", None, json!({ "summary": "ok", "outcome": "ok" })).await;
+    let given = e.precedents_given(&run).await;
+    assert!(given.iter().any(|p| p.words.contains("Withdrawn; wait for rc2")), "the oldest close of 230 is read: {given:?}");
+}
+
 /// Start a run of `vote` in `case` titled `title`, answering `result`; the run as it ended.
 async fn vote_in(h: &H, title: &str, case: Option<&str>, result: Value) -> Run {
     h.exec.push_json(result);

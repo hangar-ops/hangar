@@ -1204,8 +1204,9 @@ impl Engine {
     /// to decide that and to stop the programs of a dead Hangar, and let go before the rest, which takes as long as the
     /// workspaces are big. What is settled is what `recover` settles for a run: what the run left running is stopped, its
     /// workspace is moved into its records, its row fails with an item, and the drafts it was carrying out fail loudly
-    /// (except one this process is delivering now). An eval set that no task of this process runs is interrupted too,
-    /// with or without an unfinished run: its `hangar eval` may have died between two cases.
+    /// (except one this process is delivering now), and the spend it had reserved settles as at startup. An eval set
+    /// that no task of this process runs is interrupted too, with or without an unfinished run: its `hangar eval` may
+    /// have died between two cases. The programs of a Hangar that is gone are stopped even when no run is left.
     pub async fn sweep_orphaned_runs(&self) -> usize {
         use std::sync::atomic::Ordering::SeqCst;
         let unfinished = hangar_store::RunFilter {
@@ -1216,7 +1217,19 @@ impl Engine {
         };
         // Looked at before anything else: the common answer is that nothing is unfinished.
         let Ok(listed) = self.inner.store.list_runs(unfinished).await else { return 0 };
-        if listed.is_empty() && self.inner.store.running_eval_sets().await.unwrap_or_default().is_empty() {
+        // A reservation no sweep named (a crash between failing the runs and settling their spend; a process that died
+        // with no run to name) is healed once it is clearly dead (#108 CR-F01).
+        match self.inner.store.settle_stale_spend(self.now()).await {
+            Ok(0) => {}
+            Ok(n) => tracing::warn!(
+                "{n} AI-tool call(s) were left reserved by a process that is gone; their cost is unknown and counts at what they reserved"
+            ),
+            Err(e) => tracing::warn!("could not settle stale spend: {e}"),
+        }
+        // A killed `hangar verify` leaves a record of its AI tool and no run: the folder is looked at too (#108 RG-F02).
+        let children = self.inner.layout.children();
+        let children_left = std::fs::read_dir(&children).is_ok_and(|mut d| d.next().is_some());
+        if listed.is_empty() && !children_left && self.inner.store.running_eval_sets().await.unwrap_or_default().is_empty() {
             return 0;
         }
         // Held only to decide who is an orphan and to stop the programs of a Hangar that is gone (a run that registers
@@ -1243,16 +1256,21 @@ impl Engine {
         let running_sets = self.inner.store.running_eval_sets().await.unwrap_or_default();
         let own_sets = self.inner.evaluating.lock().map(|s| s.clone()).unwrap_or_default();
         let dead_sets: Vec<String> = running_sets.into_iter().filter(|id| !own_sets.contains(id)).collect();
+        // The programs of a Hangar that is gone are stopped whether or not a run is left (#108 RG-F02).
+        let reaped = crate::process::reap_orphans(&children);
+        if reaped.stopped > 0 {
+            tracing::warn!("{} program(s) of a Hangar that is gone were still running; they are stopped now", reaped.stopped);
+        }
         if orphans.is_empty() {
             drop(gate);
             if !dead_sets.is_empty() {
+                // A dead set's runs may all have ended and left a reservation (#108 CR-F01).
+                if let Err(e) = self.inner.store.settle_orphaned_spend(Vec::new(), dead_sets.clone()).await {
+                    tracing::warn!("could not settle the spend of a dead eval set's runs: {e}");
+                }
                 let _ = self.inner.store.interrupt_eval_sets_named(dead_sets).await;
             }
             return 0;
-        }
-        let reaped = crate::process::reap_orphans(&self.inner.layout.children());
-        if reaped.stopped > 0 {
-            tracing::warn!("{} program(s) of a Hangar that is gone were still running; they are stopped now", reaped.stopped);
         }
         let live = self.inner.layout.live_runs();
         drop(gate);
@@ -1264,6 +1282,13 @@ impl Engine {
         }
         let ids: Vec<String> = orphans.iter().map(|r| r.id.clone()).collect();
         let failed = self.inner.store.fail_interrupted_runs_of(ids).await.unwrap_or_default();
+        // What these runs had reserved is settled as at startup (unknown, counted at the reservation), so it neither
+        // counts as $0 nor holds the month's room until the next `serve` (#108 CR-F01). Keyed by the runs this sweep
+        // failed (and the runs of the dead eval sets): the live reservations of other foreground runs are not touched.
+        let failed_ids: Vec<String> = failed.iter().map(|r| r.id.clone()).collect();
+        if let Err(e) = self.inner.store.settle_orphaned_spend(failed_ids, dead_sets.clone()).await {
+            tracing::warn!("could not settle the spend of the runs this sweep failed (settled by the next sweep): {e}");
+        }
         for (id, t) in &set_aside {
             if let Ok(run) = self.inner.store.get_run(id).await {
                 self.scope_of(&run).report_quarantined(&run, &t.quarantine).await;

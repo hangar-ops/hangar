@@ -36,6 +36,12 @@ locked:
   name: Locked
   type: manual
   never_auto: true
+windowed:
+  name: Windowed
+  type: agent
+  connector: ops
+  send: mcp__ops__delete_thing
+  undo_secs: 30
 private:
   name: Private
   type: manual
@@ -55,6 +61,8 @@ struct H {
     exec: ScriptedExecutor,
     /// The engine's clock, which only the test moves: an undo window ends when the test says so (#66).
     clock: Clock,
+    /// What the notifier was asked to show.
+    notes: RecordingNotifier,
 }
 
 fn harness_with(file: &str) -> H {
@@ -73,14 +81,15 @@ fn harness_raw(file: &str) -> H {
     write(r, "automations/other/automation.yaml", FILE);
     let exec = ScriptedExecutor::new();
     let clock = Clock::manual();
+    let notes = RecordingNotifier::default();
     let e = Engine::builder(r)
         .store(Store::in_memory().expect("store"))
         .executors(Executors::default().with("claude", Arc::new(exec.clone())))
-        .notifier(Arc::new(RecordingNotifier::default()))
+        .notifier(Arc::new(notes.clone()))
         .clock(clock.clone())
         .build()
         .expect("engine");
-    H { home, e, exec, clock }
+    H { home, e, exec, clock, notes }
 }
 
 fn harness() -> H {
@@ -105,6 +114,8 @@ struct Opt {
     auto: bool,
     changed_text: bool,
     nosignal: bool,
+    /// Write the owner's `draft.rejected` audit row (`Some(true)`), or Hangar's own `draft.refused` one (`Some(false)`).
+    reject_audit: Option<bool>,
     /// Record a decision signal even for an automatic or shadow draft, so only the guard can leave it out.
     signal_anyway: bool,
     /// When the owner decided it, in days ago (default: an hour after it was made).
@@ -215,6 +226,10 @@ async fn decide(h: &H, days_ago: i64, o: Opt) -> Draft {
     }
     if o.undone {
         h.e.store().audit(AuditEntry::new("me", "draft.undone", format!("draft:{}", d.id), json!({}))).await.expect("audit");
+    }
+    if let Some(owner) = o.reject_audit {
+        let (who, what) = if owner { ("me", "draft.rejected") } else { ("hangar", "draft.refused") };
+        h.e.store().audit(AuditEntry::new(who, what, format!("draft:{}", d.id), json!({}))).await.expect("audit");
     }
     d
 }
@@ -621,6 +636,99 @@ async fn an_autopilot_window_nobody_is_timing_ends_at_the_next_tick_with_the_aut
     let audit = h.e.store().list_audit(Default::default()).await.expect("audit");
     assert!(audit.iter().any(|a| a.action == "draft.sent" && a.actor == "digest"), "as the automation, not the owner");
     assert!(audit.iter().any(|a| a.action == "draft.approved" && a.actor == "digest"), "with its row first");
+}
+
+/// #108 OUT-F01: an autopilot window that ended long ago (Hangar was not running) is not sent at the next tick: the draft
+/// goes back to the Inbox with a note, as an owner-approved window does.
+#[tokio::test]
+async fn an_autopilot_window_that_ended_long_ago_goes_back_to_the_inbox_unsent() {
+    let h = harness();
+    on(&h).await;
+    let d = window_without_timer(&h, 600).await;
+    h.e.tick().await;
+    let back = h.e.store().get_draft(&d.id).await.expect("draft");
+    assert_eq!((back.status, back.send_at), (DraftStatus::Pending, None));
+    assert!(back.outcome.as_deref().is_some_and(|o| o.contains("nothing was sent")), "{:?}", back.outcome);
+    let audit = h.e.store().list_audit(Default::default()).await.expect("audit");
+    assert!(!audit.iter().any(|a| a.action == "draft.sent" && a.subject == format!("draft:{}", d.id)), "never sent");
+    // The owner can find out why: an audit row by the automation, as for any draft handed back (#108 M1).
+    assert!(audit.iter().any(|a| a.action == "draft.waiting" && a.actor == "digest" && a.subject == format!("draft:{}", d.id)));
+}
+
+/// #108 OUT-F01 (M1): the grace follows the tick: with a tick of ten minutes a window 5 minutes late is still the tick's
+/// own lateness and goes, and one well past two ticks does not.
+#[tokio::test]
+async fn the_lateness_that_bounces_a_window_follows_the_tick() {
+    let h = harness();
+    // The setting is part of what the autopilot's record was made under: written before it is earned.
+    std::fs::write(h.home.path().join("hangar.yaml"), "notifications: false\nclaude_binary: sh\nfriction_log: true\ntick_secs: 600\n")
+        .expect("settings");
+    h.e.reload();
+    on(&h).await;
+    let late = window_without_timer(&h, 300).await;
+    h.e.tick().await;
+    wait_for("the send", || async { h.e.store().get_draft(&late.id).await.expect("draft").status == DraftStatus::Sent }).await;
+    let lost = window_without_timer(&h, 3 * 600).await;
+    h.e.tick().await;
+    assert_eq!(h.e.store().get_draft(&lost.id).await.expect("draft").status, DraftStatus::Pending);
+}
+
+/// #108 OUT-F01 (L6): an owner-approved window whose timer wakes hours late goes back to the Inbox as the sweep's does.
+#[tokio::test]
+async fn an_owner_approved_timer_woken_hours_late_does_not_send() {
+    let h = harness();
+    // A tick of an hour: the sweep's grace is then over two hours, which a timer's never is (it has a minute).
+    std::fs::write(h.home.path().join("hangar.yaml"), "notifications: false\nclaude_binary: sh\nfriction_log: true\ntick_secs: 3600\n")
+        .expect("settings");
+    h.e.reload();
+    record(&h, 10, 12).await;
+    h.exec.push_json(json!({ "summary": "s", "drafts": [{ "action": "windowed", "target": "example/lumen#7", "subject": "Weekly digest", "body": "Digest ready" }] }));
+    let run = h.e.start_run("digest", StartRun::manual(Map::new())).await.expect("starts");
+    wait_for("the draft", || async {
+        h.e.store().list_drafts(Default::default()).await.expect("drafts").iter().any(|d| d.run_id == run.id)
+    })
+    .await;
+    wait_for("the run to finish", || async {
+        h.e.store().get_run(&run.id).await.expect("run").status.is_terminal() && !h.e.is_active(&run.id)
+    })
+    .await;
+    let d = h.e.store().list_drafts(Default::default()).await.expect("drafts").into_iter().find(|d| d.run_id == run.id).expect("draft");
+    let sending = h.e.approve_draft(&d.id, Default::default()).await.expect("approved");
+    assert_eq!(sending.status, DraftStatus::Sending, "the window is open");
+    tokio::time::timeout(Duration::from_secs(30), h.clock.until_timers(1)).await.expect("the timer started");
+    h.clock.advance(Duration::from_secs(2 * 3600));
+    let id = d.id.clone();
+    wait_for("the draft back with the owner", || async { h.e.store().get_draft(&id).await.expect("draft").status == DraftStatus::Pending })
+        .await;
+    // Told as what it is: the owner's own send, held; never as an automatic one.
+    wait_for("the alert", || async { h.notes.sent.lock().expect("notes").iter().any(|(t, _)| t.starts_with("Your send was held")) }).await;
+    assert!(!h.notes.sent.lock().expect("notes").iter().any(|(t, _)| t.contains("automatic send")));
+    let back = h.e.store().get_draft(&d.id).await.expect("draft");
+    assert!(back.outcome.as_deref().is_some_and(|o| o.starts_with("Your send was held")), "{:?}", back.outcome);
+    let audit = h.e.store().list_audit(Default::default()).await.expect("audit");
+    assert!(!audit.iter().any(|a| a.action == "draft.sent" && a.subject == format!("draft:{}", d.id)));
+}
+
+/// #108 OUT-F01: the live timer woken late (the machine slept through the window) does not send either.
+#[tokio::test]
+async fn an_autopilot_timer_woken_long_after_its_window_does_not_send() {
+    let h = harness();
+    record(&h, 10, 12).await;
+    let v = offered(&h, "note").await.expect("offered");
+    accept(&h, &v).await;
+    write(h.home.path(), "automations/digest/automation.yaml", &file(&h).replace("undo_secs: 600", "undo_secs: 8"));
+    h.e.reload();
+    let d = propose_in_window(&h, "Digest ready: https://github.com/example/lumen/pull/9").await;
+    assert_eq!(d.status, DraftStatus::Sending);
+    // The clock jumps far past the window in one step, as a laptop's does after a night of sleep.
+    h.clock.advance(Duration::from_secs(WINDOW_SECS + 3600));
+    let id = d.id.clone();
+    wait_for("the draft back with the owner", || async { h.e.store().get_draft(&id).await.expect("draft").status == DraftStatus::Pending })
+        .await;
+    let back = h.e.store().get_draft(&d.id).await.expect("draft");
+    assert!(back.outcome.as_deref().is_some_and(|o| o.contains("nothing was sent")), "{:?}", back.outcome);
+    let audit = h.e.store().list_audit(Default::default()).await.expect("audit");
+    assert!(!audit.iter().any(|a| a.action == "draft.sent"), "nothing went out");
 }
 
 #[tokio::test]
@@ -1123,6 +1231,24 @@ async fn the_print_covers_what_shapes_a_draft_and_not_what_accepting_writes() {
     let connectors = std::fs::read_to_string(h.home.path().join("connectors.yaml")).expect("connectors");
     changed("connectors.yaml", &connectors.replace("name: Ops", "name: Ops two"));
     assert_ne!(base, h.e.autopilot_print("digest").await.expect("print"), "connectors.yaml");
+}
+
+/// #108 RS-F02: a draft the owner rejected ends the record even when its decision signal was not written (its audit row
+/// says so); a rejection Hangar made itself (a refusal) is not the owner's and does not.
+#[tokio::test]
+async fn a_rejection_without_its_signal_still_ends_the_record_unless_hangar_made_it() {
+    blocked_by(
+        "a rejection whose signal is missing",
+        Opt { rejected: true, nosignal: true, reject_audit: Some(true), ..Default::default() },
+    )
+    .await;
+    let h = harness();
+    record(&h, 9, 12).await;
+    decide(&h, 0, Opt { rejected: true, nosignal: true, reject_audit: Some(false), ..Default::default() }).await;
+    decide(&h, 0, Opt { rejected: true, nosignal: true, ..Default::default() }).await;
+    // The tenth clean one lands after Hangar's refusals, which were never the owner's word.
+    decide(&h, 0, Opt::default()).await;
+    assert!(offered(&h, "note").await.is_some(), "Hangar's own rejections leave the record whole");
 }
 
 #[tokio::test]

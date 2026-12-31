@@ -34,6 +34,12 @@ pub fn index_path(home: &Path) -> PathBuf {
 
 /// Files written per transaction.
 const BATCH: usize = 200;
+
+/// The longest a run's start waits for the first index of a pack another job is building.
+const FIRST_INDEX_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The longest a queued run waits, holding no slot, for the first index of its packs.
+const FIRST_INDEX_QUEUE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 /// Skipped files kept by name (the rest are only counted).
 const KEEP_SKIPPED: usize = 200;
 
@@ -825,18 +831,111 @@ impl<S: crate::Scope> Engine<S> {
         self.inner.kindex.pack(id).ok().flatten().filter(|p| p.refused.is_none()).map(|p| p.generation)
     }
 
+    /// A run found its pack unindexed and the index refused to start (`why`): a job of its own is running, or the pack
+    /// came with an import and waits for the owner's Reindex. The first is waited for until `deadline` (set from `limit`
+    /// by the first pack that waits, so the bound is one for all of a run's packs, on the engine's clock); the second
+    /// and a job that outlasts the wait fail with a message the owner can act on (#108 CR-F03).
+    async fn wait_for_first_index(
+        &self,
+        id: &str,
+        why: &str,
+        limit: std::time::Duration,
+        deadline: &mut Option<chrono::DateTime<chrono::Utc>>,
+        cancel: Option<&tokio_util::sync::CancellationToken>,
+    ) -> Result<()> {
+        if self.inner.store.knowledge_held(id).await? {
+            return Err(EngineError::Conflict(format!(
+                "knowledge pack {id} came with an import and waits for your Reindex; reindex it, then start this run again"
+            )));
+        }
+        let step = std::time::Duration::from_millis(250);
+        let until = *deadline.get_or_insert_with(|| self.now() + chrono::Duration::from_std(limit).unwrap_or(chrono::Duration::MAX));
+        while self.now() < until {
+            if self.inner.kindex.pack(id)?.is_some() || cancel.is_some_and(|c| c.is_cancelled()) {
+                return Ok(());
+            }
+            if !self.inner.indexing.lock().is_ok_and(|b| b.contains(id)) {
+                // The job ended without leaving a row: the caller says so.
+                return Ok(());
+            }
+            match cancel {
+                Some(c) => tokio::select! {
+                    biased;
+                    () = c.cancelled() => return Ok(()),
+                    () = self.inner.clock.sleep(step) => {}
+                },
+                None => self.inner.clock.sleep(step).await,
+            }
+        }
+        Err(EngineError::Conflict(format!(
+            "knowledge pack {id} is still being indexed for the first time ({why}); start this run again when it is done"
+        )))
+    }
+
+    /// Before a run takes its slot: a first index of a pack it looks up that another job is building is waited for
+    /// here, queued and holding no slot, for as long as [`FIRST_INDEX_QUEUE`] (a big pack can take minutes), so it
+    /// neither fails the run nor keeps another automation from starting. Whatever is left is judged by
+    /// `prepare_lookup`, which fails the start with a message (#108 CR-F03).
+    pub(crate) async fn await_first_indexes(&self, automation_id: &str, cancel: &tokio_util::sync::CancellationToken) {
+        let reg = self.registry();
+        let Some(r) = reg.resolve(automation_id) else { return };
+        let mut deadline = None;
+        for k in r.knowledge.iter().filter(|k| k.spec.access.lookup()) {
+            if self.inner.kindex.pack(&k.id).ok().flatten().is_some() {
+                continue;
+            }
+            // The index runs as a task of the engine, never inside the queued run's own: a cancel ends the wait, and the
+            // job it started goes on and finishes (its audit and release steps are not cut short).
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let id = k.id.clone();
+            self.scope.live_work(&self.inner).spawn(move |engine| async move {
+                let _ = tx.send(engine.index_pack(&id).await.err());
+            });
+            let refused = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                r = rx => r.ok().flatten(),
+            };
+            if let Some(EngineError::Conflict(why)) = refused {
+                let _ = self.wait_for_first_index(&k.id, &why, FIRST_INDEX_QUEUE, &mut deadline, Some(cancel)).await;
+            }
+        }
+    }
+
     /// A run's lookup server: a snapshot of only `packs`, and its spec. The
     /// packs are indexed first if they never were.
     pub async fn prepare_lookup(&self, run_id: &str, packs: &[&Knowledge], program: PathBuf) -> Result<Option<crate::tools::ToolsServer>> {
         if packs.is_empty() {
             return Ok(None);
         }
+        let mut deadline = None;
         for k in packs {
             if self.inner.kindex.pack(&k.id)?.is_none() {
                 match self.index_pack(&k.id).await {
-                    Ok(_) | Err(EngineError::Conflict(_)) => {}
+                    Ok(_) => {}
+                    Err(EngineError::Conflict(why)) => {
+                        self.wait_for_first_index(&k.id, &why, FIRST_INDEX_WAIT, &mut deadline, None).await?
+                    }
                     Err(e) => return Err(e),
                 }
+            }
+            // Never a snapshot of a pack with no row, nor of one whose first index was refused or failed with nothing
+            // in it: the run would search nothing and not know it (#108 CR-F03).
+            let Some(row) = self.inner.kindex.pack(&k.id)? else {
+                return Err(EngineError::Conflict(format!("knowledge pack {} has not been indexed, so this run cannot look it up", k.id)));
+            };
+            // (A pack that also gives the run its folders is still read through them.)
+            if let Some(why) = row.refused.as_ref().filter(|_| !k.spec.access.paths()) {
+                return Err(EngineError::Conflict(format!(
+                    "knowledge pack {} is not indexed ({why}), so this run cannot look it up",
+                    k.id
+                )));
+            }
+            if let (Some(err), 0) = (&row.error, row.docs) {
+                return Err(EngineError::Conflict(format!(
+                    "knowledge pack {} could not be indexed ({err}), so this run cannot look it up",
+                    k.id
+                )));
             }
         }
         let d = crate::tools::dir(self.layout().root(), run_id);
@@ -1525,6 +1624,168 @@ mod tests {
         assert!(fenced(&p, Some("1/A"), 3, "x").starts_with("[from the knowledge pack docs (trust low), generation 3"));
         let plain = LookupPack { low: vec![], ..p };
         assert_eq!(plain.trust_of(None), "high");
+    }
+
+    /// An engine on a temp home with one unindexed pack `notes`, on a manual clock.
+    fn engine_with_pack() -> (tempfile::TempDir, tempfile::TempDir, crate::Engine) {
+        let (home, notes) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("notes"));
+        std::fs::write(notes.path().join("guide.md"), "# Install\nRun the installer.\n").expect("doc");
+        std::fs::write(home.path().join("hangar.yaml"), "notifications: false\nclaude_binary: sh\n").expect("config");
+        for id in ["notes", "docs"] {
+            let pack = home.path().join("knowledge").join(id);
+            std::fs::create_dir_all(&pack).expect("dir");
+            std::fs::write(
+                pack.join("knowledge.yaml"),
+                format!("name: {id}\nsources: [{{ type: dir, path: {} }}]\naccess: lookup\n", notes.path().display()),
+            )
+            .expect("pack");
+        }
+        std::fs::create_dir_all(home.path().join("automations/a")).expect("dir");
+        std::fs::write(home.path().join("automations/a/automation.yaml"), "name: A\nknowledge: [notes]\n").expect("automation");
+        let e = crate::Engine::builder(home.path())
+            .store(hangar_store::Store::in_memory().expect("store"))
+            .knowledge_index(hangar_store::KnowledgeIndex::in_memory().expect("index"))
+            .clock(crate::Clock::manual())
+            .executors(crate::executor::Executors::default().with("claude", std::sync::Arc::new(crate::executor::ScriptedExecutor::new())))
+            .notifier(std::sync::Arc::new(crate::notify::RecordingNotifier::default()))
+            .build()
+            .expect("engine");
+        (home, notes, e)
+    }
+
+    /// #108 CR-F03: a run that starts while its pack is first being indexed waits for that job (bounded) and then looks
+    /// up the indexed pack; if the job ends with no index, or outlasts the bound, its start fails and says why.
+    #[tokio::test]
+    async fn a_run_waits_for_a_first_index_that_is_running() {
+        let (_home, _notes, e) = engine_with_pack();
+        let prepare = |e: crate::Engine| {
+            tokio::spawn(async move {
+                let reg = e.registry();
+                e.prepare_lookup("r1", &[&reg.knowledge["notes"]], "/bin/hangar".into()).await.map(|s| s.is_some())
+            })
+        };
+        // The job lands while the run waits: the run reads the finished index.
+        let busy = Busy::claim(&e.inner.indexing, "notes").expect("a job runs");
+        let waiting = prepare(e.clone());
+        e.clock().until_timers(1).await;
+        assert!(!waiting.is_finished());
+        drop(busy);
+        e.index_pack("notes").await.expect("indexed");
+        e.clock().advance(std::time::Duration::from_millis(250));
+        assert!(waiting.await.expect("task").expect("prepared"));
+        // A job that outlasts the bound: the start fails, loudly.
+        e.inner.kindex.drop_pack("notes").expect("forgotten");
+        let busy = Busy::claim(&e.inner.indexing, "notes").expect("a job runs");
+        let waiting = prepare(e.clone());
+        for _ in 0..10_000 {
+            if waiting.is_finished() {
+                break;
+            }
+            e.clock().advance(std::time::Duration::from_secs(1));
+            tokio::task::yield_now().await;
+        }
+        let err = waiting.await.expect("task").expect_err("gave up");
+        assert!(err.to_string().contains("still being indexed"), "{err}");
+        // A job that ended with nothing indexed: never an empty snapshot.
+        let waiting = prepare(e.clone());
+        e.clock().until_timers(1).await;
+        drop(busy);
+        e.clock().advance(std::time::Duration::from_millis(250));
+        let err = waiting.await.expect("task").expect_err("nothing indexed");
+        assert!(err.to_string().contains("has not been indexed"), "{err}");
+    }
+
+    /// #108 (review item 2, 3): a run cancelled while it waits, queued, for a first index never starts, however the slot
+    /// and the cancel race; and the wait ends at the cancel, not at the index.
+    #[tokio::test]
+    async fn a_run_cancelled_during_the_queued_index_wait_ends_cancelled_and_never_runs() {
+        let (_home, _notes, e) = engine_with_pack();
+        let busy = Busy::claim(&e.inner.indexing, "notes").expect("a job runs");
+        let run = e.start_run("a", crate::runner::StartRun::manual(Default::default())).await.expect("starts");
+        e.clock().until_timers(1).await;
+        e.cancel_run(&run.id).await.expect("cancelled");
+        let mut ended = e.store().get_run(&run.id).await.expect("run");
+        for _ in 0..500 {
+            if ended.status.is_terminal() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            ended = e.store().get_run(&run.id).await.expect("run");
+        }
+        // The index job is still going: the cancel, not the index, ended the wait.
+        assert!(e.inner.indexing.lock().is_ok_and(|b| b.contains("notes")));
+        assert_eq!(ended.status, hangar_core::enums::RunStatus::Cancelled, "{:?}", ended.error);
+        assert!(ended.started_at.is_none(), "it never ran");
+        drop(busy);
+    }
+
+    /// #108 CR-F03 (M2): a pack whose first index was refused, or failed with nothing in it, is never snapshotted.
+    #[tokio::test]
+    async fn a_pack_whose_first_index_was_refused_or_failed_empty_fails_the_start() {
+        let (_home, _notes, e) = engine_with_pack();
+        let reg = e.registry();
+        let pack = |refused: Option<&str>, error: Option<&str>, docs: i64| hangar_store::PackIndex {
+            pack: "notes".into(),
+            generation: 1,
+            refused: refused.map(String::from),
+            error: error.map(String::from),
+            docs,
+            ..Default::default()
+        };
+        e.inner.kindex.set_pack(&pack(Some("under the home"), None, 0)).expect("set");
+        let err = e.prepare_lookup("r1", &[&reg.knowledge["notes"]], "/bin/hangar".into()).await.expect_err("refused");
+        assert!(err.to_string().contains("under the home"), "{err}");
+        e.inner.kindex.set_pack(&pack(None, Some("unreadable"), 0)).expect("set");
+        let err = e.prepare_lookup("r1", &[&reg.knowledge["notes"]], "/bin/hangar".into()).await.expect_err("failed empty");
+        assert!(err.to_string().contains("unreadable"), "{err}");
+        // An error with documents still indexed is a stale index, not an empty one.
+        e.inner.kindex.set_pack(&pack(None, Some("unreadable"), 3)).expect("set");
+        assert!(e.prepare_lookup("r1", &[&reg.knowledge["notes"]], "/bin/hangar".into()).await.expect("prepared").is_some());
+    }
+
+    /// #108 CR-F03 (M3): the bound is one for all of a run's packs, and a queued run waits far longer than that bound
+    /// for a big first index, holding no slot.
+    #[tokio::test]
+    async fn the_wait_for_first_indexes_is_shared_and_a_queued_run_waits_longer() {
+        let (_home, _notes, e) = engine_with_pack();
+        let start = e.clock().now();
+        let (one, two) = (Busy::claim(&e.inner.indexing, "notes").expect("job"), Busy::claim(&e.inner.indexing, "docs").expect("job"));
+        let waiting = {
+            let e = e.clone();
+            tokio::spawn(async move {
+                let reg = e.registry();
+                e.prepare_lookup("r1", &[&reg.knowledge["notes"], &reg.knowledge["docs"]], "/bin/hangar".into()).await.map(|_| ())
+            })
+        };
+        // 61 seconds in all, whichever pack it waits on: one bound for both, not 60 each.
+        e.clock().until_timers(1).await;
+        for _ in 0..1000 {
+            if waiting.is_finished() {
+                break;
+            }
+            e.clock().advance(std::time::Duration::from_secs(1));
+            tokio::task::yield_now().await;
+        }
+        assert!(e.clock().now() - start <= chrono::Duration::seconds(62), "one bound of a minute for both packs, not one each");
+        let err = waiting.await.expect("task").expect_err("gave up");
+        assert!(err.to_string().contains("still being indexed"), "{err}");
+        // The queued run's wait runs on: 5 minutes in, it is still waiting, and ends when the index lands.
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let queued = {
+            let e = e.clone();
+            tokio::spawn(async move { e.await_first_indexes("a", &cancel).await })
+        };
+        e.clock().until_timers(1).await;
+        for _ in 0..300 {
+            e.clock().advance(std::time::Duration::from_secs(1));
+            tokio::task::yield_now().await;
+        }
+        assert!(!queued.is_finished(), "still queued after five minutes");
+        drop(one);
+        e.index_pack("notes").await.expect("indexed");
+        e.clock().advance(std::time::Duration::from_secs(1));
+        queued.await.expect("task");
+        drop(two);
     }
 
     #[test]

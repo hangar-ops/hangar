@@ -348,3 +348,102 @@ async fn an_autopilot_window_whose_row_cannot_be_written_never_opens() {
     assert_eq!((back.status, back.send_at), (DraftStatus::Pending, None));
     assert!(back.outcome.as_deref().is_some_and(|o| o.contains("audit log")), "{:?}", back.outcome);
 }
+
+fn spend_row(e: &Engine, id: &str, run_id: &str, reserved: f64) -> hangar_store::SpendRow {
+    hangar_store::SpendRow {
+        id: id.into(),
+        at: chrono::Utc::now(),
+        period: e.clock().period(),
+        kind: "run".into(),
+        automation_id: Some("watch".into()),
+        run_id: Some(run_id.into()),
+        tool: Some("claude".into()),
+        status: "pending".into(),
+        reserved,
+        cost_usd: None,
+        tokens: None,
+    }
+}
+
+/// #108 CR-F01: the calls a dead run had reserved are settled by the sweep (counted at the reservation, no longer
+/// held), also those of a dead eval set's runs; the reservation of a run the sweep did not fail stays.
+#[tokio::test]
+async fn the_sweep_settles_the_spend_of_the_runs_it_fails() {
+    let home = tempfile::tempdir().expect("home");
+    let e = engine(home.path());
+    let cap = hangar_store::Cap { automation_id: None, monthly_usd: 50.0 };
+    let dead = orphan(&e).await;
+    e.store().reserve(spend_row(&e, "s-dead", &dead.id, 4.0), vec![cap.clone()], false).await.expect("reserved");
+    // A run of a dead eval set that ended, with its reservation left behind.
+    assert!(e.store().start_eval_set(set(&e, "gone")).await.expect("saved"));
+    let ended = Run {
+        id: hangar_core::model::new_id(),
+        eval: Some("gone".into()),
+        status: RunStatus::Failed,
+        finished_at: Some(e.now()),
+        ..dead.clone()
+    };
+    e.store().save_run(ended.clone()).await.expect("saved");
+    e.store().reserve(spend_row(&e, "s-set", &ended.id, 2.0), vec![cap.clone()], false).await.expect("reserved");
+    // Another run's row, not among the failed ones.
+    e.store().reserve(spend_row(&e, "s-other", "someone-else", 1.0), vec![cap], false).await.expect("reserved");
+    let period = e.clock().period();
+    assert_eq!(e.store().spend_totals(&period, None).await.expect("totals").held, 7.0);
+    assert_eq!(e.sweep_orphaned_runs().await, 1, "only the unfinished run fails");
+    let t = e.store().spend_totals(&period, None).await.expect("totals");
+    assert_eq!(t.held, 1.0, "only the row of a run this sweep did not fail is still held: {t:?}");
+    assert_eq!(e.store().spend_row("s-dead").await.expect("row").expect("exists").status, "unknown");
+    assert_eq!(e.store().spend_row("s-set").await.expect("row").expect("exists").status, "unknown");
+    assert_eq!(e.store().spend_row("s-other").await.expect("row").expect("exists").status, "pending");
+}
+
+/// #108 CR-F01 (L3): a reservation a crash left between failing a run and settling its spend is healed by a later sweep, once
+/// it is clearly dead; one of a run still working, or a young one, is not touched.
+#[tokio::test]
+async fn the_sweep_heals_old_pending_spend_of_ended_runs_and_of_no_run() {
+    let home = tempfile::tempdir().expect("home");
+    let e = engine(home.path());
+    let cap = hangar_store::Cap { automation_id: None, monthly_usd: 500.0 };
+    let ended = orphan(&e).await;
+    e.store().fail_interrupted_runs_of(vec![ended.id.clone()]).await.expect("failed");
+    let working = orphan(&e).await;
+    let hours = |h: i64| chrono::Utc::now() - chrono::Duration::hours(h);
+    let mut rows = vec![
+        ("old-ended", ended.id.as_str(), 7),
+        ("young-ended", ended.id.as_str(), 1),
+        ("old-working", working.id.as_str(), 7),
+        ("old-none", "", 25),
+        ("young-none", "", 2),
+    ];
+    for (id, run, ago) in rows.drain(..) {
+        let mut row = spend_row(&e, id, run, 1.0);
+        row.at = hours(ago);
+        row.run_id = Some(run.to_string()).filter(|r| !r.is_empty());
+        e.store().reserve(row, vec![cap.clone()], false).await.expect("reserved");
+    }
+    // A foreground run is alive: the sweep leaves the running run to it, but still heals what is dead.
+    let _alive = crate::authority::hold_foreground(home.path()).await.expect("registers");
+    assert_eq!(e.sweep_orphaned_runs().await, 0);
+    let status = |id: &'static str| {
+        let e = e.clone();
+        async move { e.store().spend_row(id).await.expect("row").expect("exists").status }
+    };
+    assert_eq!(status("old-ended").await, "unknown");
+    assert_eq!(status("old-none").await, "unknown");
+    for kept in ["young-ended", "old-working", "young-none"] {
+        assert_eq!(status(kept).await, "pending", "{kept}");
+    }
+}
+
+/// #108 RG-F02: what a killed `hangar verify` left in the children folder is looked at even when no run is unfinished.
+#[tokio::test]
+async fn the_sweep_reaps_the_children_folder_when_no_run_is_orphaned() {
+    let home = tempfile::tempdir().expect("home");
+    let e = engine(home.path());
+    let children = e.layout().children();
+    std::fs::create_dir_all(&children).expect("dir");
+    let record = children.join("not-a-record");
+    std::fs::write(&record, "garbage").expect("record");
+    assert_eq!(e.sweep_orphaned_runs().await, 0);
+    assert!(!record.exists(), "an unreadable record is cleared: the folder was reaped");
+}

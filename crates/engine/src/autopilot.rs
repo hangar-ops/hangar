@@ -269,7 +269,13 @@ impl<S: crate::Scope> Engine<S> {
             // Only a real send counts: a draft only saved in an outbox (`Drafted`) is no trust in sending.
             let step = match d.status {
                 DraftStatus::Rejected => {
-                    has(SignalKind::DraftRejected).map(|at| (at, Step::Break { why: "you rejected a draft".into(), print: print() }))
+                    // The signal is the usual record; one that was not written (a failed write) leaves the owner's
+                    // `draft.rejected` audit row, which Hangar's own refusals never write (#108 RS-F02).
+                    let at = match has(SignalKind::DraftRejected) {
+                        Some(at) => Some(at),
+                        None => self.owner_rejected_at(&d.id).await?,
+                    };
+                    at.map(|at| (at, Step::Break { why: "you rejected a draft".into(), print: print() }))
                 }
                 DraftStatus::Sent if from_flagged => Some((
                     decided,

@@ -162,7 +162,13 @@ impl<S: crate::Scope> Engine<S> {
                 .map(|(p, _)| p),
         );
         let cases = store
-            .list_cases(CaseFilter { automation_id: Some(automation_id.to_string()), closed_after: Some(since), ..Default::default() })
+            // Every case closed in the window: a cap would leave out the owner's older closes, silently (#108 RS-F01).
+            .list_cases(CaseFilter {
+                automation_id: Some(automation_id.to_string()),
+                closed_after: Some(since),
+                uncapped: true,
+                ..Default::default()
+            })
             .await
             .ok()?;
         out.extend(cases.iter().filter(|c| !flagged.contains(&c.id)).filter_map(decision_of_case).filter(|p| in_window(p.at)));

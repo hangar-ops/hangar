@@ -491,6 +491,9 @@ async fn a_stop_cannot_take_a_send_already_made_and_the_draft_is_sent_once_whoev
     assert_eq!(logged(&h).await, "Second", "once");
     // Once at the tool, too: the owner's send is the only one, and nothing was made of the countdown's claim that was cut off.
     h.exec.push_transcript(delivered_once());
+    // The window ends on the minute (a timer woken more than a minute late sends nothing, #108): the rest of its hour.
+    advance(&h, 3600 - 120);
+    tokio::time::sleep(Duration::from_millis(150)).await;
     let_deliveries_run(&h).await;
     let made = sends(&h);
     assert_eq!(made.len(), 1, "the owner's approval reached the tool once, and no countdown sent it again");
@@ -777,6 +780,22 @@ async fn an_undo_of_a_countdowns_send_puts_it_back_switches_the_step_off_and_it_
     let e = make(&h, "digest", "reply", "Next", DraftStatus::Pending).await;
     h.e.register_countdown(&e).await;
     assert!(h.e.store().countdown(&e.id).await.expect("read").is_none());
+}
+
+/// #108 OUT-F01: the undo window of a countdown's send, ended by a timer that woke long after it (the machine slept),
+/// sends nothing: the draft goes back to the Inbox.
+#[tokio::test]
+async fn a_countdowns_window_that_ends_long_after_its_time_sends_nothing() {
+    let h = harness();
+    let d = running(&h, "reply", "Thanks, merged.").await;
+    assert_eq!(run_for(&h, 1800).await, 1);
+    assert_eq!(draft(&h, &d).await.status, DraftStatus::Sending);
+    let_deliveries_run(&h).await;
+    advance(&h, 3600);
+    until("the draft back with the owner", || async { draft(&h, &d).await.status == DraftStatus::Pending }).await;
+    let back = draft(&h, &d).await;
+    assert!(back.outcome.as_deref().is_some_and(|o| o.contains("nothing was sent")), "{:?}", back.outcome);
+    assert!(sends(&h).is_empty(), "nothing reached the AI tool");
 }
 
 #[tokio::test]

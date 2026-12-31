@@ -212,7 +212,12 @@ impl<S: crate::Scope> Engine<S> {
                         recipients,
                     });
                 }
-                DraftStatus::Rejected if !unknown && mine.iter().any(|s| s.kind == SignalKind::DraftRejected) => {
+                DraftStatus::Rejected
+                    if !unknown
+                        && (mine.iter().any(|s| s.kind == SignalKind::DraftRejected) || self.owner_rejected_at(&d.id).await?.is_some()) =>
+                {
+                    // The owner's rejection, by its signal or, if that was not written, by its audit row (#108 RS-F02):
+                    // Hangar's own refusals are neither.
                     ev.rejected.push(Rejected {
                         draft_id: d.id.clone(),
                         run_id: d.run_id.clone(),

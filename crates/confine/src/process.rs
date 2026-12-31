@@ -146,7 +146,14 @@ impl Group {
     /// A group just started, recorded when this process records its children.
     async fn started(pid: Option<u32>) -> Group {
         let record = match (pid, CHILDREN.get()) {
-            (Some(pid), Some(c)) => tokio::task::spawn_blocking(move || record_child(c, &Procs::SYSTEM, pid)).await.ok().flatten(),
+            (Some(pid), Some(c)) => {
+                let record = tokio::task::spawn_blocking(move || record_child(c, &Procs::SYSTEM, pid)).await.ok().flatten();
+                if record.is_none() {
+                    // A child with no record is one a restart cannot stop if this Hangar dies: said, not silent.
+                    tracing::warn!("could not record program {pid} in the children folder; a restart cannot stop it if Hangar dies");
+                }
+                record
+            }
             _ => None,
         };
         Group(pid, record)
@@ -225,10 +232,25 @@ fn record_child(c: &Children, procs: &Procs<'_>, pid: u32) -> Option<PathBuf> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let p = procs.one(pid).ok().flatten()?;
     let path = c.dir.join(pid.to_string());
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path).ok()?;
-    f.write_all(format!("{pid}\n{}\n{}\n{}\n", p.started, c.me, c.me_started).as_bytes()).ok()?;
+    // Written whole under a name `reap_orphans` leaves alone, then renamed into place: a sweep that reads the folder
+    // meanwhile never meets a half-written record, which it would delete as unreadable (#108 RG-F02).
+    let temp = c.dir.join(format!("{PENDING_PREFIX}{pid}"));
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temp).ok()?;
+    let written = f.write_all(format!("{pid}\n{}\n{}\n{}\n", p.started, c.me, c.me_started).as_bytes());
+    drop(f);
+    if written.is_err() || std::fs::rename(&temp, &path).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return None;
+    }
     Some(path)
 }
+
+/// The name a record has while it is being written (see `record_child`); a leftover older than [`PENDING_MAX_AGE`] is
+/// cleared by the next reap.
+const PENDING_PREFIX: &str = ".pending-";
+
+/// How long a record may be pending before it is taken for a leftover of a crash.
+const PENDING_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// `lstart` as a time, to order two starts.
 pub(crate) fn start_time(lstart: &str) -> Option<chrono::NaiveDateTime> {
@@ -269,7 +291,19 @@ pub fn reap_orphans(dir: &Path) -> Reaped {
 fn reap_with(dir: &Path, procs: &Procs<'_>) -> Reaped {
     let mut out = Reaped::default();
     let Ok(entries) = std::fs::read_dir(dir) else { return out };
-    let records: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    let mut records = Vec::new();
+    for e in entries.flatten() {
+        let path = e.path();
+        if e.file_name().to_string_lossy().starts_with(PENDING_PREFIX) {
+            // Being written by a child's Hangar right now, or a leftover of one that died mid-write.
+            let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if age.is_some_and(|a| a > PENDING_MAX_AGE) {
+                let _ = std::fs::remove_file(&path);
+            }
+            continue;
+        }
+        records.push(path);
+    }
     if records.is_empty() {
         return out;
     }
@@ -689,6 +723,31 @@ mod tests {
             c.wait().expect("wait");
         }
         assert_eq!(reap_orphans(&d.join("missing")), Reaped::default());
+    }
+
+    /// #108 RG-F02: a record being written is never taken for an unreadable one: it is written under a pending name the
+    /// reap leaves alone (until it is clearly a crash's leftover), and renamed whole into place.
+    #[test]
+    fn a_record_being_written_is_not_deleted_and_a_written_one_has_no_pending_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = dir.path();
+        let young = d.join(format!("{PENDING_PREFIX}4242"));
+        std::fs::write(&young, "4242\n").expect("half a record");
+        let old = d.join(format!("{PENDING_PREFIX}4343"));
+        std::fs::write(&old, "4343\n").expect("a crash's leftover");
+        let f = std::fs::File::options().write(true).open(&old).expect("open");
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).expect("old");
+        drop(f);
+        assert_eq!(reap_orphans(d), Reaped::default());
+        assert!(young.exists(), "a young pending record is left to its writer");
+        assert!(!old.exists(), "a leftover of a crash is cleared");
+        let c = children(d, &Procs::SYSTEM).expect("children");
+        let mut child = victim();
+        let path = record_child(&c, &Procs::SYSTEM, child.id()).expect("recorded");
+        assert_eq!(std::fs::read_to_string(&path).expect("record").lines().count(), 4, "whole");
+        assert!(!d.join(format!("{PENDING_PREFIX}{}", child.id())).exists(), "renamed into place");
+        child.kill().expect("kill");
+        child.wait().expect("wait");
     }
 
     /// #88 mcr-10: a record in `ps`'s format, a second off from what `/proc` says for the same process, still names it;

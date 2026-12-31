@@ -20,8 +20,15 @@ use crate::process;
 pub use crate::remote::Origin;
 use crate::{Engine, EngineError, Result};
 
-/// How late a window's timer may be before a send the owner approved is put back in the Inbox instead of waiting for it.
+/// How late a window's timer may be, at the least, before its send is put back in the Inbox instead of waiting for it.
+/// The scheduler's tick sets the real figure ([`Engine::lapsed_grace`]): a window can only end at a tick.
 const LAPSED_GRACE_SECS: i64 = 60;
+
+/// What the owner is told of a send they approved, whose timer woke long after its window.
+const LATE_OWN_WINDOW: &str = "Your send was held: Hangar woke after its undo window ended, so nothing was sent. Send it again when ready.";
+
+/// What the owner is told of a send whose window ended long before anything could end it (nothing was sent).
+const LATE_WINDOW: &str = "Its undo window ended while no Hangar was running it; nothing was sent. Send it again when ready.";
 
 /// The default time a command action may take.
 const ACTION_TIMEOUT_SECS: u64 = 120;
@@ -552,6 +559,17 @@ impl<S: crate::Scope> Engine<S> {
                     None if via == hangar_core::remote::Via::Countdown => ("hangar", true),
                     None => ("me", true),
                 };
+                // Woken long after its time (the machine slept, a stalled timer): wall time against `send_at`, as the sweep
+                // judges it. No send goes late, whoever it is for: the owner decides (#108 OUT-F01).
+                // (The sweep's own send passes no wait: it judged the lateness itself, by its longer grace.)
+                if !wait.is_zero() && engine.now() - at > chrono::Duration::seconds(LAPSED_GRACE_SECS) {
+                    // The tick's longer grace is the sweep's (it is the one that ends windows at ticks): a timer that
+                    // wakes does so on its own time, so a minute is all the slack it has.
+                    let automatic = auto.is_some() || via == hangar_core::remote::Via::Countdown;
+                    let why = if automatic { LATE_WINDOW } else { LATE_OWN_WINDOW };
+                    engine.wait_for_owner_as(d, DraftStatus::Approved, actor, why, automatic).await;
+                    return;
+                }
                 // Held, stopped or narrowed while it waited: the owner decides (the draft goes back to pending).
                 if auto.is_some()
                     && let Some(why) = engine.autopilot_recheck(&d).await {
@@ -753,21 +771,40 @@ impl<S: crate::Scope> Engine<S> {
         n
     }
 
-    /// A draft in an undo window goes back to the Inbox, unsent, with `why`. False when it was no longer in a window.
+    /// How late a window may end before it is judged lost: a minute, or two ticks and a half minute where the tick is
+    /// long (`tick_secs` goes to an hour, and the sweep takes the drafts one after another).
+    pub(crate) fn lapsed_grace(&self) -> chrono::Duration {
+        let tick = i64::try_from(self.registry().settings.tick_secs).unwrap_or(15);
+        chrono::Duration::seconds(LAPSED_GRACE_SECS.max(2 * tick + 30))
+    }
+
+    /// A draft in an undo window goes back to the Inbox, unsent, with `why`: audited, and the owner is told when it was
+    /// an automatic send. False when it was no longer in a window.
     async fn restore_window(&self, d: Draft, why: &str) -> bool {
         if !self.inner.store.transition_draft(&d.id, DraftStatus::Sending, DraftStatus::Pending).await.unwrap_or(false) {
             return false;
         }
+        let automatic = d.outcome.as_deref() == Some(crate::autopilot::AUTO_NOTE);
         let mut d = d;
         d.status = DraftStatus::Pending;
         d.send_at = None;
         d.decided_at = None;
         d.outcome = Some(why.into());
         let id = d.id.clone();
+        let (actor, subject, action) =
+            (if automatic { d.automation_id.clone() } else { "hangar".into() }, d.subject.clone(), d.action.clone());
         let _ = self.inner.store.update_draft(d, DraftStatus::Pending).await;
         self.countdown_returned(&id, why).await;
+        self.audit(&actor, "draft.waiting", format!("draft:{id}"), json!({ "why": why })).await;
         self.undone_remote(&id).await;
         self.inner.bus.publish("draft", Some(&id));
+        if automatic {
+            self.alert(
+                Alert::new(AlertKind::Approval, Rules::approval(&id)).of(&actor).at(format!("inbox/{id}")),
+                "Approval needed: an automatic send is waiting for you",
+                &format!("{} draft for `{action}`: {why}", subject.as_deref().unwrap_or("A")),
+            );
+        }
         true
     }
 
@@ -787,18 +824,15 @@ impl<S: crate::Scope> Engine<S> {
         let mut n = 0;
         for d in sending {
             let Some(at) = d.send_at.filter(|at| *at <= now) else { continue };
-            if d.outcome.as_deref() == Some(crate::autopilot::AUTO_NOTE) {
+            let late = now - at > self.lapsed_grace();
+            if late {
+                // An automatic send is no exception: a window that ended long ago (the machine slept, Hangar was not
+                // running) is not one the owner saw coming now, so it goes back to the Inbox, unsent (#108 OUT-F01).
+                n += usize::from(self.restore_window(d, LATE_WINDOW).await);
+            } else if d.outcome.as_deref() == Some(crate::autopilot::AUTO_NOTE) {
                 let automation = d.automation_id.clone();
                 self.send_after_undo_window(d.id, at, Duration::ZERO, hangar_core::remote::Via::Inbox, Some(automation));
                 n += 1;
-            } else if now - at > chrono::Duration::seconds(LAPSED_GRACE_SECS) {
-                n += usize::from(
-                    self.restore_window(
-                        d,
-                        "Its undo window ended while no Hangar was running it; nothing was sent. Send it again when ready.",
-                    )
-                    .await,
-                );
             }
         }
         n
@@ -913,10 +947,12 @@ impl Engine {
         let mut d = self.inner.store.get_draft(id).await?;
         d.outcome = reason.filter(|r| !r.trim().is_empty()).map(|r| format!("Rejected: {r}"));
         self.inner.store.update_draft(d.clone(), DraftStatus::Rejected).await?;
+        // The audit row first: it is the record of the owner's rejection that the streaks and the contract evidence fall
+        // back on when the decision signal is not written (#108 RS-F02).
+        self.audit("me", "draft.rejected", format!("draft:{id}"), json!({ "reason": d.outcome, "channel": origin.via, "by": by })).await;
         self.record_decision(&d, None, d.outcome.as_deref()).await;
         self.friction_rejected(&d, origin.via, together.map(|t| t.size));
         let _ = self.suggest_contract(&d.action).await;
-        self.audit("me", "draft.rejected", format!("draft:{id}"), json!({ "reason": d.outcome, "channel": origin.via, "by": by })).await;
         // The first rejection of an autopilot's draft switches it back (#44).
         self.autopilot_doubt(&d, "rejected").await;
         self.inner.bus.publish("draft", Some(id));
@@ -955,7 +991,20 @@ impl<S: crate::Scope> Engine<S> {
     }
 
     /// [`Self::wait_for_owner`] for a draft claimed into `from` (`approved`, or `sending` in an undo window).
-    pub(crate) async fn wait_for_owner_from(&self, mut d: Draft, from: DraftStatus, actor: &str, why: impl Into<String>) -> Draft {
+    pub(crate) async fn wait_for_owner_from(&self, d: Draft, from: DraftStatus, actor: &str, why: impl Into<String>) -> Draft {
+        self.wait_for_owner_as(d, from, actor, why, true).await
+    }
+
+    /// [`Self::wait_for_owner_from`], saying in its alert whether the send was Hangar's own (`automatic`) or one the
+    /// owner approved that was held back (then it is filed under the draft's automation, not the actor).
+    pub(crate) async fn wait_for_owner_as(
+        &self,
+        mut d: Draft,
+        from: DraftStatus,
+        actor: &str,
+        why: impl Into<String>,
+        automatic: bool,
+    ) -> Draft {
         let why: String = why.into();
         if !self.inner.store.transition_draft(&d.id, from, DraftStatus::Pending).await.unwrap_or(false) {
             return d;
@@ -969,12 +1018,36 @@ impl<S: crate::Scope> Engine<S> {
         self.audit(actor, "draft.waiting", format!("draft:{}", d.id), json!({ "why": why })).await;
         self.undone_remote(&d.id).await;
         self.inner.bus.publish("draft", Some(&d.id));
+        let (title, of) = if automatic {
+            ("Approval needed: an automatic send is waiting for you", actor)
+        } else {
+            ("Your send was held: it is waiting for you", d.automation_id.as_str())
+        };
         self.alert(
-            Alert::new(AlertKind::Approval, Rules::approval(&d.id)).of(actor).at(format!("inbox/{}", d.id)),
-            "Approval needed: an automatic send is waiting for you",
+            Alert::new(AlertKind::Approval, Rules::approval(&d.id)).of(of).at(format!("inbox/{}", d.id)),
+            title,
             &format!("{} draft for `{}`: {}", d.subject.as_deref().unwrap_or("A"), d.action, why),
         );
         d
+    }
+
+    /// When the owner rejected this draft, from the audit row `reject_draft` writes for the owner's decision and for
+    /// nothing else: Hangar's own rejections (an ingest refusal, a page or recipient check that refused, an action now
+    /// `never`) write `draft.refused` or no `draft.rejected` row by `me`. The record of the owner's rejection that does
+    /// not depend on the decision signal having been written (#108 RS-F02).
+    pub(crate) async fn owner_rejected_at(&self, draft_id: &str) -> Result<Option<chrono::DateTime<Utc>>> {
+        let rows = self
+            .inner
+            .store
+            .list_audit(hangar_store::AuditFilter {
+                subject: Some(format!("draft:{draft_id}")),
+                actor: Some("me".into()),
+                action_prefix: Some("draft.rejected".into()),
+                limit: Some(20),
+                ..Default::default()
+            })
+            .await?;
+        Ok(rows.iter().filter(|e| e.action == "draft.rejected").map(|e| e.at).max())
     }
 
     /// An automatic send the owner's current definitions no longer allow at all (its action is now `never`):
@@ -1162,7 +1235,7 @@ impl<S: crate::Scope> Engine<S> {
                     actor,
                     if mode == Deliver::Draft { "draft.drafted" } else { "draft.sent" },
                     format!("draft:{}", d.id),
-                    json!({ "action": d.action, "outcome": d.outcome, "changed": if d.page.is_some() { json!(d.changed.len()) } else { json!(d.changed) }, "page": d.page.as_ref().map(|w| json!({ "mode": w.mode, "page": w.page, "written": w.written })) }),
+                    json!({ "action": d.action, "outcome": d.outcome, "target": d.target, "subject": d.subject, "body": d.body, "sent": d.changed.iter().map(|c| c.sent.as_str()).collect::<Vec<_>>(), "changed": if d.page.is_some() { json!(d.changed.len()) } else { json!(d.changed) }, "page": d.page.as_ref().map(|w| json!({ "mode": w.mode, "page": w.page, "written": w.written })) }),
                 )
                 .await;
                 if !by_owner && mode == Deliver::Send {

@@ -1233,6 +1233,49 @@ async fn an_automatic_send_without_its_audit_row_waits_for_the_owner() {
     assert!(!log.exists(), "nothing was carried out");
 }
 
+/// #108 PR-F01: a run's plain `auto` send (no undo window) has an audit row holding the exact text, the subject and
+/// the target, written before it goes out.
+#[tokio::test]
+async fn a_plain_automatic_send_is_audited_with_its_text() {
+    let h = harness(|_| {});
+    let log = h._home.path().join("auto.log");
+    h.exec.push_json(json!({ "summary": "s", "drafts": [{ "action": "log", "target": log.display().to_string(), "subject": "S1", "body": "exact words" }] }));
+    let run = settle(&h.engine, &h.engine.start_run("vote", StartRun::manual(inputs("1"))).await.expect("starts").id).await;
+    let d = h
+        .engine
+        .store()
+        .list_drafts(DraftFilter::default())
+        .await
+        .expect("drafts")
+        .into_iter()
+        .find(|d| d.run_id == run.id)
+        .expect("draft");
+    assert_eq!(d.status, DraftStatus::Sent);
+    let audit = h.engine.store().list_audit(Default::default()).await.expect("audit");
+    let proposed = audit.iter().find(|a| a.action == "draft.proposed" && a.subject == format!("draft:{}", d.id)).expect("proposed row");
+    assert_eq!(proposed.detail["body"], "exact words");
+    assert_eq!(proposed.detail["subject"], "S1");
+    assert_eq!(proposed.detail["target"], log.display().to_string());
+    // And what was sent is in the row of the send (#108 L5).
+    let sent = audit.iter().find(|a| a.action == "draft.sent" && a.subject == format!("draft:{}", d.id)).expect("sent row");
+    assert_eq!((sent.detail["body"].as_str(), sent.detail["subject"].as_str()), (Some("exact words"), Some("S1")));
+    // A draft that waits carries no text in its proposal row: its decision's row has it.
+    h.exec.push_json(json!({ "summary": "s", "drafts": [{ "action": "reply", "target": "t9", "body": "waiting words" }] }));
+    let run = settle(&h.engine, &h.engine.start_run("vote", StartRun::manual(inputs("2"))).await.expect("starts").id).await;
+    let waiting = h
+        .engine
+        .store()
+        .list_drafts(DraftFilter::default())
+        .await
+        .expect("drafts")
+        .into_iter()
+        .find(|d| d.run_id == run.id)
+        .expect("draft");
+    let audit = h.engine.store().list_audit(Default::default()).await.expect("audit");
+    let row = audit.iter().find(|a| a.action == "draft.proposed" && a.subject == format!("draft:{}", waiting.id)).expect("row");
+    assert!(row.detail.get("body").is_none(), "{row:?}");
+}
+
 /// #40 X2-F02: a draft whose target, subject or body holds a character the
 /// owner cannot see (bidi, zero-width, Unicode tags) is refused, whatever the
 /// action; so is an owner's edit that adds one.

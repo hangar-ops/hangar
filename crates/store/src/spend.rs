@@ -215,6 +215,50 @@ impl Store {
         self.call(|c| Ok(c.execute("UPDATE spend SET status = 'unknown' WHERE status = 'pending'", [])?)).await
     }
 
+    /// The sweep of runs whose process is gone while Hangar keeps running: their `pending` calls become `unknown`,
+    /// counted at what they reserved, as at startup, and no longer hold the month's room as live reservations. Only
+    /// rows of these runs (`run_ids`, and every run of the eval sets `sets`) are touched: a live foreground run's
+    /// reservation stays.
+    pub async fn settle_orphaned_spend(&self, run_ids: Vec<String>, sets: Vec<String>) -> Result<usize> {
+        self.call(move |c| {
+            let mut n = 0;
+            for id in &run_ids {
+                n += c.execute("UPDATE spend SET status = 'unknown' WHERE status = 'pending' AND run_id = ?1", [id])?;
+            }
+            for set in &sets {
+                n += c.execute(
+                    "UPDATE spend SET status = 'unknown' WHERE status = 'pending' AND run_id IN (SELECT id FROM runs WHERE eval_set = ?1)",
+                    [set],
+                )?;
+            }
+            Ok(n)
+        })
+        .await
+    }
+
+    /// Heals what the sweep's own settle missed (a crash between failing the runs and settling their spend), and what a
+    /// process that died left with no run to name: a `pending` row of a run that is no longer queued or running, over
+    /// six hours old, and one with no run at all, over a day old (no call outlasts either), become `unknown`, counted at
+    /// the reservation. Only the last week is looked at (the rest was settled at a start). Returns how many.
+    pub async fn settle_stale_spend(&self, now: chrono::DateTime<chrono::Utc>) -> Result<usize> {
+        let stamp = |t: chrono::DateTime<chrono::Utc>| t.format("%F %T%.f%:z").to_string();
+        let (floor, ended, orphan) =
+            (stamp(now - chrono::Duration::days(7)), stamp(now - chrono::Duration::hours(6)), stamp(now - chrono::Duration::days(1)));
+        self.call(move |c| {
+            let a = c.execute(
+                "UPDATE spend SET status = 'unknown' WHERE status = 'pending' AND at >= ?1 AND at < ?2
+                   AND run_id IN (SELECT id FROM runs WHERE status NOT IN ('queued', 'running'))",
+                params![floor, ended],
+            )?;
+            let b = c.execute(
+                "UPDATE spend SET status = 'unknown' WHERE status = 'pending' AND at >= ?1 AND at < ?2 AND run_id IS NULL",
+                params![floor, orphan],
+            )?;
+            Ok(a + b)
+        })
+        .await
+    }
+
     /// Spend in a period, for the home (`None`) or one automation.
     pub async fn spend_totals(&self, period: &str, automation: Option<&str>) -> Result<Totals> {
         let (p, a) = (period.to_string(), automation.map(String::from));
