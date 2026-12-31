@@ -355,12 +355,20 @@ impl<S: crate::Scope> Engine<S> {
                     }
                     // A parent that was read and no longer lists a page: the page left the tree (unless another parent
                     // lists it this time: it was moved, and judged at the end).
-                    let gone: Vec<String> = st
-                        .nodes
-                        .iter()
-                        .filter(|(k, n)| n.parent.as_deref() == Some(id.as_str()) && !listed.contains(*k))
-                        .map(|(k, _)| k.clone())
-                        .collect();
+                    // A read whose answer says some blocks were not returned cannot prove a child gone (KN-F01): the
+                    // missing block may be the child's. Its known children stay until a clean read of this parent.
+                    // WARNING: the owner's Reindex (`owner`) does NOT wait for that: it drops every child the parent no
+                    // longer lists, even when the parent reported unknown blocks and one of them was that child. That
+                    // is the way out for a parent that always reports some, and the owner's own click.
+                    let gone: Vec<String> = if f.unknown_blocks > 0 && !owner {
+                        Vec::new()
+                    } else {
+                        st.nodes
+                            .iter()
+                            .filter(|(k, n)| n.parent.as_deref() == Some(id.as_str()) && !listed.contains(*k))
+                            .map(|(k, _)| k.clone())
+                            .collect()
+                    };
                     for u in gone {
                         skip.extend(st.subtree(&u));
                         unlisted.entry(u).or_insert(stamp);

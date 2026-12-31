@@ -53,6 +53,9 @@ const SECRET_FILES: &[&str] = &[
     ".databrickscfg",
     ".terraformrc",
     "terraform.rc",
+    "auth.toml",
+    "auth.ini",
+    "nuget.config",
     "kubeconfig",
     "auth.json",
     "htpasswd",
@@ -976,6 +979,41 @@ fn decode(t: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SE-F02: the secret names the knowledge index skips and the secret paths a run is denied are one list in two
+    /// shapes; neither may name a credential file the other lacks.
+    #[test]
+    fn secret_files_and_secret_paths_cannot_drift() {
+        use crate::secrets::SECRET_PATHS;
+        let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_ascii_lowercase();
+        // Names the index skips wherever they sit, for project files no home path names.
+        const PROJECT_LOCAL: &[&str] = &[
+            "_netrc",
+            ".htpasswd",
+            "htpasswd",
+            "terraform.rc",
+            "kubeconfig",
+            "auth.json",
+            "token",
+            "token.txt",
+            "token.json",
+            "tokens.json",
+            "secrets",
+        ];
+        let bases: Vec<String> = SECRET_PATHS.iter().map(|p| base(p)).collect();
+        let missing: Vec<&&str> = SECRET_FILES.iter().filter(|f| !PROJECT_LOCAL.contains(f) && !bases.contains(&f.to_string())).collect();
+        assert!(missing.is_empty(), "a secret file name the index skips but a run may read: {missing:?}");
+        // The other way: every file-like credential entry that has a non-hidden name is also skipped by the index.
+        let unskipped: Vec<&&str> = SECRET_PATHS
+            .iter()
+            .filter(|p| {
+                !base(p).starts_with('.') && [".json", ".toml", ".ini", ".yml", ".xml"].iter().any(|x| p.to_ascii_lowercase().ends_with(x))
+            })
+            .filter(|p| !secret_name(&base(p)))
+            .collect();
+        let allowed = ["mcp.json", "settings.xml", "nuget.config", "profiles.yml"];
+        assert!(unskipped.iter().all(|p| allowed.contains(&base(p).as_str())), "indexed credential files: {unskipped:?}");
+    }
 
     /// T05-F005: a joiner is seen only inside a script or an emoji sequence.
     #[test]

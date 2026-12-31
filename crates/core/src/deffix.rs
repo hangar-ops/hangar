@@ -286,5 +286,179 @@ pub fn plain_change(kind: FileKind, old: &str, new: &str, changed_old: &[usize],
     changed_old.iter().all(|&l| l >= 1 && plain_line(kind, &a, l - 1)) && changed_new.iter().all(|&l| l >= 1 && plain_line(kind, &b, l - 1))
 }
 
+/// The YAML anchors (`&a`), aliases (`*a`), tags (`!t`) and merge keys (`<<`) a YAML text uses, one entry per use:
+/// outside quoted strings, comments and block scalars.
+fn yaml_indirections(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut block: Option<usize> = None;
+    for l in lines(text) {
+        let indent = l.len() - l.trim_start_matches(' ').len();
+        if let Some(base) = block {
+            if l.trim().is_empty() || indent > base {
+                continue;
+            }
+            block = None;
+        }
+        // Quoted strings and a trailing comment are text.
+        let mut code = String::new();
+        let mut quote: Option<char> = None;
+        let mut prev = ' ';
+        for c in l.chars() {
+            match quote {
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None if (c == '"' || c == '\'') && matches!(prev, ' ' | ':' | '[' | '{' | ',' | '-') => quote = Some(c),
+                None if c == '#' && prev == ' ' => break,
+                None => code.push(c),
+            }
+            prev = c;
+        }
+        let words: Vec<&str> = code.split([' ', ',', '[', ']', '{', '}']).filter(|w| !w.is_empty()).collect();
+        for w in &words {
+            let w = w.trim_start_matches('-');
+            if (w.len() > 1 && w.starts_with(['&', '*', '!'])) || w.starts_with("<<") {
+                out.push((*w).to_string());
+            }
+        }
+        // A block scalar's content is text: its opener is a last word of `|` or `>` and indicators.
+        if words.last().is_some_and(|t| t.starts_with(['|', '>']) && t[1..].chars().all(|c| c.is_ascii_digit() || c == '+' || c == '-')) {
+            let dashes = code.trim_start().split(' ').take_while(|w| *w == "-").count();
+            block = Some(indent + dashes * 2);
+        }
+    }
+    out
+}
+
+/// The first anchor, alias, tag or merge key `new` uses more often than `old` (AI-F01): each is a way for a line that is
+/// not in the diff to take on a meaning the model gave it elsewhere (`network: *n`), which no look at lines can judge.
+fn added_indirection(old: &str, new: &str) -> Option<String> {
+    let mut held: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for t in yaml_indirections(old) {
+        *held.entry(t).or_default() += 1;
+    }
+    yaml_indirections(new).into_iter().find(|t| match held.get_mut(t) {
+        Some(n) if *n > 0 => {
+            *n -= 1;
+            false
+        }
+        _ => true,
+    })
+}
+
+/// The keys of a definition that are only wording, which a fix may change without a baseline.
+const WORDING_KEYS: [&str; 3] = ["name", "description", "tags"];
+
+/// The front matter of a skill or guideline as the loader splits it (`tag_edit::split_front`, after the BOM the loader
+/// also ignores): `Ok(None)` without front matter, an error when it never closes.
+fn front_of(text: &str) -> Result<Option<&str>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    crate::tag_edit::split_front(text).map(|f| f.map(|(front, _)| front))
+}
+
+/// `text` as a YAML value with its wording left out, to be compared with another version of the same file; `None`
+/// when the gate cannot read it. A skill or guideline is its front matter (the body is wording); the files of ids
+/// (connectors, actions) lose the wording of each entry, knowledge the wording at the top. `hangar.yaml` and
+/// `profile.yaml` have none: their `name` and `description` keys are values.
+fn without_wording(kind: FileKind, text: &str) -> Option<yaml::Value> {
+    use yaml::Value;
+    let strip = |m: &mut serde_norway::Mapping| WORDING_KEYS.iter().for_each(|k| drop(m.remove(*k)));
+    let mut v: Value = match kind {
+        FileKind::Skill | FileKind::Guideline => match front_of(text) {
+            Ok(Some(front)) => yaml::from_str(front).ok()?,
+            Ok(None) => Value::Null,
+            Err(_) => return None,
+        },
+        _ => yaml::from_str(text).ok()?,
+    };
+    match (&mut v, kind) {
+        (Value::Mapping(m), FileKind::Connectors | FileKind::Actions) => {
+            m.iter_mut().filter_map(|(_, e)| e.as_mapping_mut()).for_each(strip);
+        }
+        (Value::Mapping(m), FileKind::Knowledge | FileKind::Skill | FileKind::Guideline) => strip(m),
+        _ => {}
+    }
+    Some(if matches!(&v, Value::Mapping(m) if m.is_empty()) { Value::Null } else { v })
+}
+
+/// An automation that grants nothing: what a file that has never loaded is compared with.
+fn empty_automation() -> Option<AutomationSpec> {
+    yaml::from_str("name: empty\nsteps:\n  - { title: a, instructions: b }\n").ok()
+}
+
+/// Why a model's fix may not be offered (AI-F01), or `None`. Hangar judges the parsed result, never the lines the
+/// model changed (a line diff is not a gate: a removed `never`, a moved line, an anchor, a closing quote that turns text
+/// into structure all escape one).
+///
+/// - `old` is the file as it is (it does not load), `new` the model's version, `baseline` the last version of this file
+///   that loaded (`Engine::last_loaded`: this session's, or the one kept under `state/` from an earlier one), if any.
+/// - An automation's `new` spec is compared with the best "before" there is: `baseline`, else `old` when it parses
+///   (it only failed `validate()`), else an automation that grants nothing, with the checks Change… uses on its own
+///   edits: [`crate::change::by_hand_only`] (a program Hangar runs) and [`crate::change::widening`] (anything that is
+///   not wording, removed restrictions included). The last version that loaded wins over `old`: `old` may already hold
+///   what the owner never meant to grant. The refusal says which it compared with.
+/// - Every other kind is compared the same way after leaving out wording (`name`, `description`, `tags`, a skill or
+///   guideline's body): with the baseline, nothing else may differ; without one, nothing else may be there.
+/// - A text the gate cannot read is refused when it loads (`syntax_problem`): it could hold what no comparison sees.
+///   One that does not load is left to the loader, which refuses it, and to Apply, which puts it back.
+/// - In YAML (and in a skill's front matter), a fix may not add an anchor, alias, tag or merge key.
+pub fn model_fix_refusal(kind: FileKind, old: &str, baseline: Option<&str>, new: &str) -> Option<String> {
+    let cannot_judge = || {
+        syntax_problem(kind, new).is_none().then(|| {
+            "it loads, but Hangar cannot read it well enough to compare it with the earlier version: make that change by hand".to_string()
+        })
+    };
+    let markdown = matches!(kind, FileKind::Skill | FileKind::Guideline);
+    let (old_yaml, new_yaml) = if markdown {
+        (
+            front_of(old).ok().flatten().unwrap_or_default(),
+            match front_of(new) {
+                Ok(f) => f.unwrap_or_default(),
+                Err(_) => return cannot_judge(),
+            },
+        )
+    } else {
+        (old, new)
+    };
+    if let Some(t) = added_indirection(old_yaml, new_yaml) {
+        return Some(format!(
+            "it adds `{t}`, a YAML anchor, alias, tag or merge key, which can give a line a meaning from elsewhere: make that change by hand"
+        ));
+    }
+    let by_hand = "make that change by hand, and Hangar compares later fixes with that version";
+    if kind == FileKind::Automation {
+        let parse = |t: &str| yaml::from_str::<AutomationSpec>(t).ok();
+        let Some(n) = parse(new) else { return cannot_judge() };
+        let (b, from) = match baseline.and_then(parse) {
+            Some(b) => (b, "than the last version that loaded"),
+            None => match parse(old) {
+                Some(o) => (o, "than the file as it is (it parses but is invalid, and no version of it loaded since Hangar started)"),
+                None => match empty_automation() {
+                    Some(e) => (
+                        e,
+                        "than an automation with no grants (this file has not loaded since Hangar started, so there is nothing else to compare with)",
+                    ),
+                    None => return Some("Hangar has nothing to compare it with: make that change by hand".into()),
+                },
+            },
+        };
+        if let Some(what) = crate::change::by_hand_only(&b, &n) {
+            return Some(format!("it would add {what} {from}: {by_hand}"));
+        }
+        if let Some(w) = crate::change::widening(&b, &n).into_iter().next() {
+            return Some(format!("it would also {} {from}: {by_hand}", w.words));
+        }
+        return None;
+    }
+    let Some(new_v) = without_wording(kind, new) else { return cannot_judge() };
+    let base_v = baseline.and_then(|b| without_wording(kind, b)).unwrap_or(yaml::Value::Null);
+    (new_v != base_v).then(|| {
+        if baseline.is_some() {
+            format!("it changes more than wording (name, description, tags, a skill's text) compared with the last version that loaded: {by_hand}")
+        } else {
+            format!("this file has not loaded since Hangar started, so a fix may change only wording (name, description, tags, a skill's text): {by_hand}")
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests;

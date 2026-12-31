@@ -111,7 +111,7 @@ function wireProfile(slot, pr) {
 
 /** #14 slice 8: triage you can steer: your rules, and where triage and you disagreed. */
 function triageCard(t, editing = false) {
-  const stats = grid(3, [kv("Triaged", `${t.triaged} item${t.triaged === 1 ? "" : "s"}`, "captured by you, last 30 days"), kv("Kept as triage set them", `${t.kept} of ${t.triaged}`, "no change within 48 hours"), kv("Model", t.model, "triage_model in hangar.yaml")]);
+  const stats = grid(3, [kv("Triaged", `${t.triaged} item${t.triaged === 1 ? "" : "s"}`, "captured by you, last 30 days"), kv("Kept as triage set them", `${t.kept} of ${t.triaged}`, "no change within 48 hours"), kv("Model", t.model, "triage_model in hangar.yaml (or agents.<tool>.triage_model)")]);
   const changes = t.corrections.length
     ? tbl(["Change", "Times", "Items"], t.corrections.map((g) => [html`${g.field} <b>${g.claude} → ${g.yours}</b>`, String(g.items.length), html`${g.items.slice(0, 2).map(([id, title], n) => html`${n ? ", " : ""}${lnk(title, `#/items/${id}`)}`)}${g.items.length > 2 ? `, and ${g.items.length - 2} more` : ""}`]))
     : html`<div class="empty-line">No disagreements in the last 30 days.</div>`;
@@ -217,7 +217,7 @@ export async function renderSettings(host) {
       <div id="away-slot">${awayCard(awayModel(away, meta.os))}</div>
       ${card({ icon: "settings", title: "Switches", body: html`<div class="pad stack">${toggle("Pause every schedule and event source (manual runs still work)", overview.paused_all, { name: "pause" })}</div>`, right: btn("Reload definitions", { icon: "refresh", cls: "sm", data: { reload: "1" } }) })}
       ${card({ icon: "server", title: "hangar.yaml", aside: "edit the file to change these", body: grid(4, [
-        kv("Listens on", html`<span class="mono">${s.listen}</span>`), kv("Runs at once", s.max_concurrent_runs), kv("AI tools", html`${TOOLS[s.default_agent] || s.default_agent} (default) · ${lnk("manage", "#/agents")}`), kv("Triage", `${TOOLS[s.default_agent] || s.default_agent} · ${s.triage_model || (s.agents?.[s.default_agent] || {}).model || "its default model"}`),
+        kv("Listens on", html`<span class="mono">${s.listen}</span>`), kv("Runs at once", s.max_concurrent_runs), kv("AI tools", html`${TOOLS[s.default_agent] || s.default_agent} (default) · ${lnk("manage", "#/agents")}`), kv("Triage", `${TOOLS[s.default_agent] || s.default_agent} · ${(s.agents?.[s.default_agent] || {}).triage_model || s.triage_model || (s.agents?.[s.default_agent] || {}).model || "its default model"}`),
         kv("Notifications", html`${s.notifications ? "on" : "off"} · ${lnk("Alerts", "#/alerts")}`), kv("Scheduler tick", `${s.tick_secs} s`), kv("Disk warning below", `${s.min_free_disk_gb} GB`), kv("Shell tools every run gets", s.baseline_tools.join(", ")),
         kv("A run may read", s.reads === "granted" ? html`only what it is given <span class="muted">(granted)</span> · ${lnk("see what it reads", "#/health")}` : html`anything not denied <span class="muted">(open)</span> · ${lnk("switch to granted…", "#/health")}`),
       ]) })}

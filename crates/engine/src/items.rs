@@ -10,7 +10,6 @@ use hangar_core::enums::{ItemStatus, Owner, Priority, TriageState};
 use hangar_core::model::{ActionItem, ItemPatch, Triage, new_id, normalize_tags};
 use hangar_core::outside::WebUrl;
 use hangar_core::result::{TriageSuggestion, parse_due, triage_schema};
-use hangar_core::spec::automation::ExecutorSpec;
 use serde::Deserialize;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -373,7 +372,7 @@ impl<S: crate::Scope> Engine<S> {
             grants: self.confined(Grants::default()),
             schema: triage_schema(),
             timeout: TRIAGE_TIMEOUT,
-            spec: reg.settings.complete(&ExecutorSpec::for_agent(agent, reg.settings.triage_model.clone(), Some("low".into()))),
+            spec: reg.settings.helper_spec(agent, None),
             binary: reg.settings.binary(agent),
             env: Default::default(),
             no_tools: true,

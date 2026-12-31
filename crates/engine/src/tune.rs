@@ -816,6 +816,11 @@ impl Engine {
         if s.status != SuggestionStatus::Pending {
             return Err(EngineError::Conflict(format!("this suggestion is {}", s.status)));
         }
+        // AI-F02: no suggestion of any kind (schedule, limit, contract, connector level, autopilot, send-after, model)
+        // changes a held automation's file; the hold is decided first. Its evidence was checked again by `suggestion`.
+        if !dry_run && self.registry().automations.contains_key(&s.automation_id) {
+            self.refuse_if_held(&s.automation_id).await?;
+        }
         if crate::rhythm::is_home(&s) {
             return self.apply_rhythm(s, hash, dry_run).await;
         }
@@ -867,9 +872,12 @@ impl Engine {
             "this schedule"
         };
         let routine = facet == TRIGGER_ROUTINE.id;
+        // The hold is looked at again inside the edit, right before the write (AI-F02).
+        let held_for = self.registry().automations.contains_key(&s.automation_id).then(|| s.automation_id.clone());
         let written = self
-            .edit_definition(
+            .edit_definition_unless_held(
                 &path,
+                held_for.as_deref(),
                 |t| {
                     let edited = rewrite_facet(&s, t, &from, &to, &rel)?;
                     if routine {

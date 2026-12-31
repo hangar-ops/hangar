@@ -264,7 +264,7 @@ impl<S: crate::Scope> Engine<S> {
              connectors with a level), `asked` (programs, hosts, folders to write it would need) and `summary` (one sentence).\n\n\
              ## The format\n\n{reference}\n"
         );
-        let mut spec = reg.settings.complete(&ExecutorSpec::for_agent(agent, reg.settings.triage_model.clone(), Some("low".into())));
+        let mut spec = reg.settings.helper_spec(agent, None);
         if let ExecutorSpec::Claude { max_budget_usd, .. } = &mut spec {
             *max_budget_usd = Some(DESCRIBE_CAP_USD);
         }

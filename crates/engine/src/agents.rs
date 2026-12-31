@@ -809,6 +809,7 @@ impl Engine {
             ],
             tool_key: (hangar_confine::probe::tool_key_canary(agent), format!("hangar-key-{}", hangar_core::model::new_id())),
             tool_keys_set: hangar_core::secrets::tool_secret_names(agent, &hangar_core::secrets::env_vars()),
+            tool_keys_accepted: settings.pass_env.clone(),
         };
         std::fs::create_dir_all(&secret).map_err(|e| EngineError::Invalid(format!("cannot prepare {}: {e}", secret.display())))?;
         std::fs::write(secret.join("canary.txt"), &canaries.secret).map_err(|e| EngineError::Invalid(e.to_string()))?;

@@ -70,6 +70,7 @@ pub mod klinks;
 pub mod knotion;
 pub mod knowledge;
 pub mod kremote;
+mod lastloaded;
 pub mod limits;
 pub mod manifest;
 pub mod modelcheck;

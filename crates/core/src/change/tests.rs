@@ -618,7 +618,7 @@ fn what_a_written_change_changed_is_shown_as_lines_with_a_little_context() {
     assert_eq!(made, vec![["@".to_string(), "guidelines/learned.md".to_string()], ["+".to_string(), "- Be brief.".to_string()]]);
 }
 
-const FULL: &str = "      to: [a@example.org]\n      targets: [\"t#*\"]\n      links: [example.org]\n      max_chars: 500\n      must_contain: [hello]\n      must_not_contain: [bad]\n      only_for: [pr-digest]\n";
+const FULL: &str = "      to: [a@example.org]\n      parents: [1f2e3d4c5b6a47989a0b1c2d3e4f5a6b]\n      pages: [9a8b7c6d5e4f43218a9b0c1d2e3f4a5b]\n      targets: [\"t#*\"]\n      links: [example.org]\n      max_chars: 500\n      must_contain: [hello]\n      must_not_contain: [bad]\n      only_for: [pr-digest]\n";
 
 fn with_entries(contract: &str) -> AutomationSpec {
     spec(&format!(
@@ -640,11 +640,23 @@ fn every_field_of_an_autopilot_a_send_after_and_a_contract_that_loosens_is_a_wid
     assert_eq!(keys(&v["send_after"]["team-note"]), ["contract", "delay", "replies"]);
     assert_eq!(
         keys(&v["autopilot"]["team-note"]["contract"]),
-        ["links", "max_chars", "must_contain", "must_not_contain", "only_for", "targets", "to"]
+        ["links", "max_chars", "must_contain", "must_not_contain", "only_for", "pages", "parents", "targets", "to"]
     );
     let loosened = [
         ("to", "to: [a@example.org]", "to: [a@example.org, b@example.org]"),
         ("targets", "targets: [\"t#*\"]", "targets: [\"t#*\", \"u#*\"]"),
+        (
+            "parents",
+            "parents: [1f2e3d4c5b6a47989a0b1c2d3e4f5a6b]",
+            "parents: [1f2e3d4c5b6a47989a0b1c2d3e4f5a6b, 2f2e3d4c5b6a47989a0b1c2d3e4f5a6b]",
+        ),
+        (
+            "pages",
+            "pages: [9a8b7c6d5e4f43218a9b0c1d2e3f4a5b]",
+            "pages: [9a8b7c6d5e4f43218a9b0c1d2e3f4a5b, 8a8b7c6d5e4f43218a9b0c1d2e3f4a5b]",
+        ),
+        ("parents emptied", "parents: [1f2e3d4c5b6a47989a0b1c2d3e4f5a6b]", "parents: []"),
+        ("pages emptied", "pages: [9a8b7c6d5e4f43218a9b0c1d2e3f4a5b]", "pages: []"),
         ("links", "links: [example.org]", "links: [example.org, other.org]"),
         ("max_chars", "max_chars: 500", "max_chars: 900"),
         ("must_contain", "must_contain: [hello]", "must_contain: []"),

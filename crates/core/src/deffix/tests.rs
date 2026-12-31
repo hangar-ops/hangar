@@ -180,3 +180,187 @@ fn padding_is_blank_space_that_moves_text_out_of_view_and_only_what_the_old_text
     assert!(!padded("x\n\n\n\n\ny", &old), "a blank run no longer than the file's own");
     assert!(padded(&format!("x\n\n\n\n\n\n\n\ny\na:{}c", " ".repeat(20)), "x\n\n\n\n\n\ny"));
 }
+
+const LOADED: &str = "name: A\ndescription: d\ncapabilities:\n  tools: [rg]\npermissions:\n  send: never\nshadow: 3\ndraft_check: true\nsteps:\n  - title: Read\n    instructions: x\n";
+
+fn refused(kind: FileKind, old: &str, baseline: Option<&str>, new: &str) -> String {
+    model_fix_refusal(kind, old, baseline, new).unwrap_or_else(|| panic!("passed:\n{new}"))
+}
+
+/// AI-F01 review 3: the parsed version is compared with the last version that loaded. Each bypass of the old line
+/// diff is refused when the baseline grants less.
+#[test]
+fn a_model_fix_is_compared_with_the_last_version_that_loaded() {
+    let broken = LOADED.replace("    instructions: x", "     instructions: x");
+    let fixed = |f: &dyn Fn(&str) -> String| f(LOADED);
+    // Legitimate: an indent repair, and a key typo, with the same grants.
+    assert_eq!(model_fix_refusal(FileKind::Automation, &broken, Some(LOADED), LOADED), None);
+    let typo = LOADED.replace("capabilities:", "capabilties:");
+    assert_eq!(model_fix_refusal(FileKind::Automation, &typo, Some(LOADED), LOADED), None);
+    // Wording changes pass too.
+    assert_eq!(model_fix_refusal(FileKind::Automation, &broken, Some(LOADED), &LOADED.replace("description: d", "description: new")), None);
+
+    // A removed `never`, a removed `shadow`, a removed `draft_check`: restrictions the file had.
+    for (what, new) in [
+        ("never", fixed(&|t| t.replace("permissions:\n  send: never\n", ""))),
+        ("shadow", fixed(&|t| t.replace("shadow: 3\n", ""))),
+        ("draft_check", fixed(&|t| t.replace("draft_check: true\n", ""))),
+    ] {
+        let why = refused(FileKind::Automation, &broken, Some(LOADED), &new);
+        assert!(why.contains("by hand") && why.contains("last version that loaded"), "{what}: {why}");
+    }
+
+    // A bare dash item, which a line diff never counted as a list item, adds a program.
+    let dash = LOADED.replace("  tools: [rg]\n", "  tools:\n    - rg\n    -\n      curl\n");
+    assert!(refused(FileKind::Automation, &broken, Some(LOADED), &dash).contains("curl"));
+
+    // A closing quote that turns inert text into structure: an unterminated string swallowed `network: any`.
+    let inert = "name: A\ndescription: \"unfinished\ncapabilities:\n  network: any\nsteps:\n  - title: Read\n    instructions: x\n";
+    let closed = "name: A\ndescription: \"unfinished\"\ncapabilities:\n  network: any\nsteps:\n  - title: Read\n    instructions: x\n";
+    assert!(refused(FileKind::Automation, inert, Some(LOADED), closed).contains("any host"));
+
+    // An anchor defined by an added wording line, resolved by a line that did not change.
+    let aliased_old = LOADED.replace("  tools: [rg]\n", "  network: *n\n  tools: [rg]\n");
+    let aliased_new = aliased_old.replace("description: d", "description: &n any");
+    let why = refused(FileKind::Automation, &aliased_old, Some(LOADED), &aliased_new);
+    assert!(why.contains("&n") && why.contains("by hand"), "{why}");
+    // Also for an alias, a tag and a merge key, whatever the path (no baseline at all).
+    for (new, token) in [
+        ("name: A\ndescription: d\nx: &a 1\nsteps:\n  - { title: Read, instructions: x }\n", "&a"),
+        ("name: A\ndescription: *a\nsteps:\n  - { title: Read, instructions: x }\n", "*a"),
+        ("name: A\ndescription: !!str d\nsteps:\n  - { title: Read, instructions: x }\n", "!!str"),
+        ("name: A\n<<: {}\nsteps:\n  - { title: Read, instructions: x }\n", "<<"),
+    ] {
+        assert!(refused(FileKind::Automation, "name: A\n", None, new).contains(token), "{token}");
+    }
+    // Quoted text and block scalars that merely look like one are text.
+    let texty = "name: A\ndescription: \"use *emphasis* & !care\"\nsteps:\n  - title: Read\n    instructions: |\n      *a &b !c\n";
+    assert_eq!(model_fix_refusal(FileKind::Automation, "name: A\n", None, texty), None);
+}
+
+/// With no version that ever loaded, the baseline is an automation that grants nothing.
+#[test]
+fn without_a_baseline_a_fix_passes_only_when_it_grants_nothing() {
+    let old = "name: A\ndescription: d\nsteps:\n  - title: Read\n     instructions: x\n";
+    let plain = "name: A\ndescription: d\nsteps:\n  - title: Read\n    instructions: x\n";
+    assert_eq!(model_fix_refusal(FileKind::Automation, old, None, plain), None);
+    let host = "name: A\ndescription: d\ncapabilities:\n  network: [example.org]\nsteps:\n  - title: Read\n    instructions: x\n";
+    let why = refused(FileKind::Automation, old, None, host);
+    assert!(why.contains("example.org") && why.contains("has not loaded since Hangar started") && why.contains("by hand"), "{why}");
+}
+
+/// The other kinds: against the last loaded version nothing but wording may differ; with none, only wording may be there.
+#[test]
+fn other_kinds_are_compared_after_leaving_out_wording() {
+    let k = "name: k\ndescription: d\nsources:\n  - { type: folder, path: /x }\n";
+    let broken = k.replace("sources:", "sorces:");
+    assert_eq!(model_fix_refusal(FileKind::Knowledge, &broken, Some(k), k), None, "a key typo with the same grants");
+    assert_eq!(model_fix_refusal(FileKind::Knowledge, &broken, Some(k), &k.replace("description: d", "description: e")), None);
+    assert!(refused(FileKind::Knowledge, &broken, Some(k), &format!("{k}trust: high\n")).contains("last version that loaded"));
+    assert!(refused(FileKind::Knowledge, &broken, Some(k), &k.replace("/x", "/y")).contains("more than wording"));
+    // No baseline: wording only.
+    assert_eq!(model_fix_refusal(FileKind::Knowledge, "name: k\n", None, "name: k\ndescription: d\ntags: [a]\n"), None);
+    assert!(refused(FileKind::Knowledge, "name: k\n", None, k).contains("has not loaded since Hangar started"));
+    // Connectors and actions: the wording of each entry.
+    let a = "a1:\n  name: One\n  type: manual\n";
+    assert_eq!(model_fix_refusal(FileKind::Actions, "a1:\n name: One\n type: manual", Some(a), &a.replace("One", "Uno")), None);
+    assert!(model_fix_refusal(FileKind::Actions, "", Some(a), &a.replace("manual", "auto")).is_some());
+
+    // A skill: the body is wording, the front matter is not. A `---` removed so that body text becomes front matter.
+    let skill = "---\nname: s\ndescription: d\n---\nbody\n";
+    assert_eq!(model_fix_refusal(FileKind::Skill, "", Some(skill), "---\nname: s\ndescription: e\n---\nnew body\n"), None);
+    let split = "---\nname: s\n---\nallowed-tools: Bash\n---\nbody\n";
+    let merged = "---\nname: s\nallowed-tools: Bash\n---\nbody\n";
+    assert!(refused(FileKind::Skill, split, Some("---\nname: s\n---\nbody\n"), merged).contains("more than wording"));
+    assert!(refused(FileKind::Skill, split, None, merged).contains("has not loaded since Hangar started"));
+}
+
+/// AI-F01 review 4, 1: front matter a plain JSON value cannot hold (a tag, a complex key) is read as YAML, and an added tag
+/// is refused.
+#[test]
+fn a_skill_with_tagged_or_complex_key_front_matter_is_judged() {
+    let skill = "---\nname: s\ndescription: d\n---\nbody\n";
+    let tagged = "---\nname: s\ndescription: d\nallowed-tools: Bash\nz: !t 1\n---\nbody\n";
+    assert!(refused(FileKind::Skill, "", Some(skill), tagged).contains("!t"));
+    assert!(refused(FileKind::Guideline, "", None, tagged).contains("!t"));
+    // A complex key is a change like any other.
+    let complex = "---\nname: s\ndescription: d\n? [a]\n: 1\n---\nbody\n";
+    assert!(refused(FileKind::Skill, "", Some(skill), complex).contains("more than wording"));
+    assert!(refused(FileKind::Skill, "", None, complex).contains("has not loaded since Hangar started"));
+    // The same front matter as before, complex key and all, is no change.
+    assert_eq!(model_fix_refusal(FileKind::Skill, "", Some(complex), &complex.replace("body", "more body")), None);
+    // A tag the file already had is not an addition.
+    let had = "---\nname: s\nz: !t 1\n---\nbody\n";
+    assert_eq!(model_fix_refusal(FileKind::Skill, had, Some(had), &had.replace("body", "new")), None);
+}
+
+/// 5: a byte order mark does not hide front matter from the comparison.
+#[test]
+fn a_byte_order_mark_does_not_hide_front_matter() {
+    let skill = "\u{feff}---\nname: s\ndescription: d\n---\nbody\n";
+    assert_eq!(model_fix_refusal(FileKind::Skill, "", Some(skill), &skill.replace("body", "new body")), None);
+    let wider = skill.replace("description: d", "description: d\nallowed-tools: Bash");
+    assert!(refused(FileKind::Skill, "", Some(skill), &wider).contains("more than wording"));
+    assert!(refused(FileKind::Skill, "", None, &wider).contains("has not loaded since Hangar started"));
+}
+
+/// 4: `profile.yaml` and `hangar.yaml` have no wording keys: `name` and `description` there are values.
+#[test]
+fn a_profile_name_is_a_value_not_wording() {
+    let profile = "name: Sam\nlist: { type: email, value: a@example.org }\n";
+    assert!(refused(FileKind::Profile, "", Some(profile), &profile.replace("Sam", "Eve")).contains("more than wording"));
+    assert_eq!(model_fix_refusal(FileKind::Profile, "", Some(profile), profile), None);
+    assert!(refused(FileKind::Profile, "", None, profile).contains("has not loaded since Hangar started"));
+    let settings = "tick_secs: 15\n";
+    assert!(refused(FileKind::Settings, "", Some(settings), "tick_secs: 1\n").contains("more than wording"));
+}
+
+/// 2: the last version that loaded wins over the file as it is; the refusal says which one it compared with.
+#[test]
+fn the_last_version_that_loaded_wins_over_a_file_that_parses_and_the_refusal_says_which() {
+    let holding = "name: A\ncapabilities:\n  network: any\nsteps:\n  - { title: Read, instructions: x }\n";
+    // No version ever loaded: the file as it is (it parses, and already holds `network: any`) is the "before".
+    assert_eq!(model_fix_refusal(FileKind::Automation, holding, None, &holding.replace("name: A", "name: B")), None);
+    // One loaded without it: what the owner never meant to grant is refused, though the file as it is holds it.
+    let why = refused(FileKind::Automation, holding, Some(LOADED), &holding.replace("name: A", "name: B"));
+    assert!(why.contains("any host") && why.contains("last version that loaded"), "{why}");
+    // And with no baseline the message names the file as it is.
+    let why = refused(FileKind::Automation, holding, None, &holding.replace("network: any", "network: [x.org]\n  tools: [curl]"));
+    assert!(why.contains("the file as it is") && why.contains("curl"), "{why}");
+}
+
+/// A stale baseline fails closed: grants the owner added after it was taken are refused until made by hand.
+#[test]
+fn a_stale_baseline_refuses_what_the_owner_granted_since() {
+    let later = LOADED.replace("tools: [rg]", "tools: [rg, curl]");
+    let broken = later.replace("    instructions: x", "     instructions: x");
+    let why = refused(FileKind::Automation, &broken, Some(LOADED), &later);
+    assert!(why.contains("curl") && why.contains("last version that loaded") && why.contains("by hand"), "{why}");
+}
+
+/// 3: an autopilot's contract pages and parents loosen like its targets, through Fix as through Change…
+#[test]
+fn a_fix_may_not_loosen_the_pages_of_a_contract() {
+    let base = "name: A\nsteps:\n  - { title: Read, instructions: x }\nautopilot:\n  team-note:\n    undo_secs: 60\n    contract:\n      parents: [1f2e3d4c5b6a47989a0b1c2d3e4f5a6b]\n      pages: [9a8b7c6d5e4f43218a9b0c1d2e3f4a5b]\n";
+    let broken = base.replace("  - { title", "   - { title");
+    assert_eq!(model_fix_refusal(FileKind::Automation, &broken, Some(base), base), None);
+    for (what, new) in [
+        (
+            "pages",
+            base.replace(
+                "pages: [9a8b7c6d5e4f43218a9b0c1d2e3f4a5b]",
+                "pages: [9a8b7c6d5e4f43218a9b0c1d2e3f4a5b, 8a8b7c6d5e4f43218a9b0c1d2e3f4a5b]",
+            ),
+        ),
+        (
+            "parents",
+            base.replace(
+                "parents: [1f2e3d4c5b6a47989a0b1c2d3e4f5a6b]",
+                "parents: [1f2e3d4c5b6a47989a0b1c2d3e4f5a6b, 2f2e3d4c5b6a47989a0b1c2d3e4f5a6b]",
+            ),
+        ),
+    ] {
+        let why = refused(FileKind::Automation, &broken, Some(base), &new);
+        assert!(why.contains("page action") && why.contains("by hand"), "{what}: {why}");
+    }
+}

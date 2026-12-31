@@ -18,7 +18,6 @@ use std::time::Duration;
 
 use chrono::Utc;
 use hangar_core::enums::{DescSource, DescribeMode};
-use hangar_core::spec::automation::ExecutorSpec;
 use hangar_core::tag_edit::{scalar_entry, set_front_matter_entry, set_top_entry};
 use hangar_store::DescRecord;
 use serde::Serialize;
@@ -358,7 +357,7 @@ impl Engine {
             grants: self.confined(Default::default()),
             schema: json!({ "type": "object", "required": ["description"], "additionalProperties": false, "properties": { "description": { "type": "string" } } }),
             timeout: Duration::from_secs(180),
-            spec: reg.settings.complete(&ExecutorSpec::for_agent(agent, reg.settings.triage_model.clone(), Some("low".into()))),
+            spec: reg.settings.helper_spec(agent, None),
             binary: reg.settings.binary(agent),
             env: Default::default(),
             no_tools: true,

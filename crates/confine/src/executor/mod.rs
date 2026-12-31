@@ -911,6 +911,35 @@ mod tool_env_tests {
         }
     }
 
+    /// SE-F03 review: every tool still gets its own credential, with a host or without: withholding it from the tool's
+    /// process breaks API-key sign-in. What keeps it from the tool's commands is the tool (Codex's shell environment
+    /// policy), judged by Verify safety, which fails the line when it reaches them (`probe::judge_tool_key`).
+    #[test]
+    fn a_tools_own_key_still_reaches_the_tool_whatever_the_network() {
+        use hangar_core::enums::Agent;
+        for (agent, key) in [
+            (Agent::Claude, "ANTHROPIC_API_KEY"),
+            (Agent::Claude, "ANTHROPIC_CUSTOM_HEADERS"),
+            (Agent::Claude, "CLAUDE_CODE_OAUTH_TOKEN"),
+            (Agent::Codex, "OPENAI_API_KEY"),
+            (Agent::Antigravity, "GEMINI_API_KEY"),
+        ] {
+            let mut r = request();
+            r.grants.env = crate::confinement::EnvPlan {
+                pass: vec![],
+                parent: Some(vec![("PATH".into(), "/bin".into()), (key.into(), "secret".into())]),
+            };
+            for network in [
+                crate::confinement::Network::default(),
+                crate::confinement::Network::Hosts(["example.com".to_string()].into()),
+                crate::confinement::Network::Any,
+            ] {
+                r.grants.network = network;
+                assert!(call_env(agent, &r, BTreeMap::new()).0.iter().any(|(k, _)| k == key), "{key} reaches the tool");
+            }
+        }
+    }
+
     #[test]
     fn only_a_server_hangar_did_not_start_or_an_approver_counts_as_outside() {
         let req = |tool: Option<&str>, approver: bool| {

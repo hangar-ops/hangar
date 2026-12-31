@@ -21,7 +21,6 @@ use std::time::Duration;
 use chrono::Utc;
 use hangar_core::analyse::{self as core, GUIDELINE_TEXT, MAX_TEXT, Measure, Outcome, Proposal, ProposalStatus, Rate, Signal, SignalKind};
 use hangar_core::model::{Draft, new_id};
-use hangar_core::spec::automation::ExecutorSpec;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -533,7 +532,7 @@ impl<S: crate::Scope> Engine<S> {
                 "expected": { "type": "string", "description": "What should change in the drafts, in a sentence." }
             } }),
             timeout: Duration::from_secs(180),
-            spec: reg.settings.complete(&ExecutorSpec::for_agent(agent, reg.settings.triage_model.clone(), Some("low".into()))),
+            spec: reg.settings.helper_spec(agent, None),
             binary: reg.settings.binary(agent),
             env: Default::default(),
             no_tools: true,
@@ -576,6 +575,8 @@ impl Engine {
                 return Err(EngineError::Conflict(format!("the proposal is already {}", p.status)));
             }
         }
+        // AI-F02: held after a possible prompt injection, or evidence that no longer qualifies, writes nothing.
+        self.refuse_accept(&p, &automation_id, ProposalStatus::Pending).await?;
         if !self.inner.store.transition_proposal(id, ProposalStatus::Pending, ProposalStatus::Applying, None, None).await? {
             let now = self.inner.store.get_proposal(id).await?;
             return Err(EngineError::Conflict(format!("the proposal is already {}", now.status)));
@@ -589,6 +590,8 @@ impl Engine {
     pub(crate) async fn write_accepted(&self, id: &str, automation_id: &str, actor: &str, set: Option<&str>) -> Result<Proposal> {
         let p = self.inner.store.get_proposal(id).await?;
         let auto = actor == hangar_core::analyse::BY_HANGAR;
+        // Every path that writes (the owner's accept and the automatic one) is checked here once more, as it starts.
+        self.refuse_accept(&p, automation_id, ProposalStatus::Applying).await?;
         match self.append_rule(automation_id, &p.rule).await {
             Ok(file) => {
                 if !self.inner.store.mark_accepted(id, auto.then_some(actor)).await? {
@@ -604,13 +607,25 @@ impl Engine {
                     self.friction_suggestion(hangar_core::friction::Kind::SuggestionAccepted, &p.facet);
                 }
             }
+            // A hold that began between the check and the write: the proposal waits again, its evidence untouched.
+            Err(e) if matches!(&e, EngineError::Conflict(m) if m.contains("is held after")) => {
+                self.inner
+                    .store
+                    .transition_proposal(
+                        id,
+                        ProposalStatus::Applying,
+                        ProposalStatus::Pending,
+                        Some(format!("{e}. Nothing was written.")),
+                        None,
+                    )
+                    .await?;
+                self.inner.bus.publish("proposal", Some(id));
+                return Err(e);
+            }
             Err(e) => {
                 let stale = matches!(&e, EngineError::Invalid(m) if m.contains("already there") || m.contains("symlink") || m.contains("outside") || m.contains("global guideline"));
                 let to = if stale { ProposalStatus::Stale } else { ProposalStatus::Failed };
-                self.inner
-                    .store
-                    .transition_proposal(id, ProposalStatus::Applying, to, Some(format!("{e}. Nothing was written.")), None)
-                    .await?;
+                self.inner.store.transition_proposal(id, ProposalStatus::Applying, to, Some(nothing_written(&e)), None).await?;
                 self.inner.store.use_signals(&p.evidence, None).await?;
                 self.audit(actor, "proposal.failed", format!("proposal:{id}"), json!({ "why": e.to_string() })).await;
                 self.inner.bus.publish("proposal", Some(id));
@@ -619,6 +634,49 @@ impl Engine {
         }
         self.inner.bus.publish("proposal", Some(id));
         self.inner.store.get_proposal(id).await.map_err(Into::into)
+    }
+}
+
+/// The reason kept with a proposal that could not be written: "Nothing was written" only when that is true, which it
+/// is not when the old text could not be put back and the file was left as edited.
+fn nothing_written(e: &EngineError) -> String {
+    let m = e.to_string();
+    if m.contains("left as edited") { m } else { format!("{m}. Nothing was written.") }
+}
+
+impl Engine {
+    /// AI-F02: refuse to write a proposal's rule while the automation is held, and settle the proposal as stale when
+    /// any signal it was based on no longer qualifies (`trusted`: a run that tripped since, a case flagged since).
+    /// `from` is where the proposal is now: `Pending` before the accept started, `Applying` once it has. Held leaves
+    /// it waiting (back to `Pending`): the hold is the owner's to decide, and the rule may be right afterwards.
+    async fn refuse_accept(&self, p: &Proposal, automation_id: &str, from: ProposalStatus) -> Result<()> {
+        if let Err(e) = self.refuse_if_held(automation_id).await {
+            if from == ProposalStatus::Applying {
+                self.inner
+                    .store
+                    .transition_proposal(&p.id, from, ProposalStatus::Pending, Some(format!("{e}. Nothing was written.")), None)
+                    .await?;
+                self.inner.bus.publish("proposal", Some(&p.id));
+            }
+            return Err(e);
+        }
+        let seen = self.inner.store.signals_by_id(&p.evidence).await?;
+        if self.trusted(seen).await?.len() < p.evidence.len() {
+            let why = "what it was based on no longer qualifies: a run showed signs of prompt injection, or a case was flagged";
+            if self
+                .inner
+                .store
+                .transition_proposal(&p.id, from, ProposalStatus::Stale, Some(format!("{why}. Nothing was written.")), None)
+                .await?
+            {
+                // Released as the failed path does: what still qualifies may be proposed from again.
+                self.inner.store.use_signals(&p.evidence, None).await?;
+                self.audit("hangar", "proposal.stale", format!("proposal:{}", p.id), json!({ "why": why })).await;
+                self.inner.bus.publish("proposal", Some(&p.id));
+            }
+            return Err(EngineError::Conflict(format!("this proposal is stale: {why}")));
+        }
+        Ok(())
     }
 }
 
@@ -654,12 +712,19 @@ impl Engine {
         let rel = self.layout().relative(&path);
         if !path.exists() {
             let _one_at_a_time = self.inner.edits.lock().await;
+            self.refuse_if_held(automation_id).await?;
             let text = learned_text(None, rule).map_err(EngineError::Invalid)?;
             let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
             std::fs::create_dir_all(&dir).map_err(|e| EngineError::Io(format!("{rel}: {e}")))?;
             // The folder Hangar just made must still be inside the automation.
             self.learned_path(automation_id)?;
             crate::definitions::write_new_atomic(&path, &text).map_err(|e| EngineError::Io(format!("{rel}: {e}")))?;
+            // A hold that began since the look above: the file just made goes again (AI-F02).
+            if let Err(e) = self.refuse_if_held(automation_id).await {
+                let _ = std::fs::remove_file(&path);
+                self.reload();
+                return Err(e);
+            }
             let reg = self.reload();
             if let Some(p) = reg.problems.iter().find(|p| p.file == rel) {
                 let _ = std::fs::remove_file(&path);
@@ -668,7 +733,13 @@ impl Engine {
             }
             return Ok(rel);
         }
-        self.edit_definition(&path, |text| learned_text(Some(text), rule).map_err(EngineError::Invalid), "this rule").await
+        self.edit_definition_unless_held(
+            &path,
+            Some(automation_id),
+            |text| learned_text(Some(text), rule).map_err(EngineError::Invalid),
+            "this rule",
+        )
+        .await
     }
 }
 
@@ -916,6 +987,17 @@ fn analyse_prompt(name: &str, guidelines: &[(String, String)], evidence: &[Signa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AI-F02 review E: "Nothing was written" is said only when it is true.
+    #[test]
+    fn nothing_was_written_is_only_said_when_the_text_was_put_back() {
+        let put_back = EngineError::Invalid("learned.md would not load. Nothing was changed".into());
+        assert!(nothing_written(&put_back).ends_with("Nothing was written."));
+        let left = EngineError::Invalid(
+            "x would not load, and the old text could not be put back (disk full); the file is left as edited, so fix it".into(),
+        );
+        assert!(!nothing_written(&left).contains("Nothing was written"), "{}", nothing_written(&left));
+    }
 
     #[test]
     fn a_rule_is_measured_on_drafts_written_after_it_not_decided_after_it() {

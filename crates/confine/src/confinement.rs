@@ -751,6 +751,9 @@ pub fn denials_on(
         .collect();
     let root = real(home);
     out.push(DenyRead::Path(root.join("state")));
+    // The friction log's exports (SE-F05): counts and ids of the owner's own use, for the owner only. Denied
+    // whether or not the folder exists yet, as `state/` is, so an export made during a run is covered too.
+    out.push(DenyRead::Path(root.join("exports")));
     // The owner's profile (#17): a run sees only the values its definitions
     // use, filled in, never the file (denied only once it exists: a tool may
     // refuse to deny a path that is not there).
@@ -1323,7 +1326,13 @@ mod denial_tests {
 
         let d = denials(home, &settings, &[], Some(&home.join("live/r1")));
         let p = paths(&d);
-        for want in [real(&user.join(".ssh")), real(&user.join("notes/private")), real(&home.join("state")), real(&home.join("live/r2"))] {
+        for want in [
+            real(&user.join(".ssh")),
+            real(&user.join("notes/private")),
+            real(&home.join("state")),
+            real(&home.join("exports")),
+            real(&home.join("live/r2")),
+        ] {
             assert!(p.contains(&want), "missing {}", want.display());
         }
         assert!(!p.contains(&real(&home.join("live/r1"))), "its own folder");
@@ -1393,7 +1402,7 @@ mod denial_tests {
             hangar_core::secrets::secret_paths(Path::new("/h"), &[], &[]).iter().map(|p| p.display().to_string()).collect();
         assert_eq!(
             hash(&home_list),
-            "7480ef28142f1ae145eea99afc65940f13a89a63126ee704d697c5c1ae57bbae",
+            "d6dcc1db976c22e7e91f0129279f164327ebf6f45f092ac25dded78dd3075fe1",
             "the home folder's secret paths changed: {home_list:#?}"
         );
 
@@ -1417,7 +1426,7 @@ mod denial_tests {
             .collect();
         assert_eq!(
             hash(&inside),
-            "22099951800bbdb8f708e5c2a6226f2cca982b7220c23a0b3f2e1f45c9824b97",
+            "ec5a0ab1ef0765932a6b94378f9cbbad224bc65d956805ab0dafed37335c0a7f",
             "what is denied inside a Hangar home changed: {inside:#?}"
         );
     }

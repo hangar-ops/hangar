@@ -342,6 +342,10 @@ pub struct Inner {
     pub(crate) records_alarm: Mutex<Option<crate::Mono>>,
     /// When the last pass over the countdowns began (the monotonic clock): a longer gap is Hangar not running (#75).
     pub(crate) countdown_pass: Mutex<Option<crate::Mono>>,
+    /// The text of each definition file the last time it loaded without a problem, by path relative to the home: what a
+    /// model's Fix is compared with when the file no longer loads (AI-F01). Kept in memory; a file that has not loaded
+    /// since Hangar started has none.
+    pub(crate) last_loaded: Mutex<std::collections::BTreeMap<String, String>>,
     /// Held by every edit of a definition file, from reading it to keeping
     /// or undoing the change: two edits never interleave and lose one.
     pub(crate) edits: tokio::sync::Mutex<()>,
@@ -586,6 +590,8 @@ impl EngineBuilder {
             let clock = clock.clone();
             move || clock.now()
         });
+        let mut loaded = crate::lastloaded::read(layout.root());
+        crate::lastloaded::update(layout.root(), &mut loaded, &registry);
         let engine = Engine {
             scope: Live { registry: Arc::new(RwLock::new(Arc::new(registry))) },
             inner: Arc::new(Inner {
@@ -643,6 +649,7 @@ impl EngineBuilder {
                 away_warned: Mutex::new(None),
                 records_alarm: Mutex::new(None),
                 countdown_pass: Mutex::new(None),
+                last_loaded: Mutex::new(loaded),
                 edits: tokio::sync::Mutex::new(()),
                 decisions: tokio::sync::Mutex::new(()),
                 disk: Mutex::new(None),
@@ -738,6 +745,9 @@ impl Engine {
     /// it on its own.
     pub(crate) fn cold_health_cache(&self) -> Arc<Registry> {
         let fresh = Arc::new(Registry::load(self.inner.layout.root()));
+        if let Ok(mut kept) = self.inner.last_loaded.lock() {
+            crate::lastloaded::update(self.inner.layout.root(), &mut kept, &fresh);
+        }
         if let Ok(mut r) = self.scope.registry.write() {
             *r = Arc::clone(&fresh);
         }

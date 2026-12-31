@@ -13,7 +13,6 @@ use chrono::Datelike;
 use hangar_core::decision_table::{Outcome, Row};
 use hangar_core::draft_check::{self as core, DraftCheck, Rule, RuleKind, Verdict};
 use hangar_core::model::{Draft, Run};
-use hangar_core::spec::automation::ExecutorSpec;
 use serde::Serialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -154,7 +153,8 @@ impl<S: crate::Scope> Engine<S> {
         let spec = reg.automation_spec(automation_id).ok_or_else(|| crate::EngineError::NotFound(format!("automation {automation_id}")))?;
         let home = self.registry();
         let agent = home.settings.default_agent;
-        let by = home.settings.triage_model.as_ref().map_or_else(|| agent.name().to_string(), |m| format!("{} · {m}", agent.name()));
+        let by =
+            home.settings.triage_model_for(agent).as_ref().map_or_else(|| agent.name().to_string(), |m| format!("{} · {m}", agent.name()));
         let local = self.inner.clock.local();
         let start = local
             .date_naive()
@@ -247,7 +247,7 @@ impl<S: crate::Scope> Engine<S> {
         let rules: Vec<Rule> = given.iter().map(|g| g.rule.clone()).collect();
         let home = self.registry();
         let agent = home.settings.default_agent;
-        let model = home.settings.triage_model.clone();
+        let model = home.settings.triage_model_for(agent);
         let by = model.as_ref().map_or_else(|| agent.name().to_string(), |m| format!("{} · {m}", agent.name()));
         let all = |c: DraftCheck| drafts.iter().map(|_| Some(c.clone())).collect::<Vec<_>>();
         if let Some(b) = self.agent_ready(agent).await.first() {
@@ -282,7 +282,7 @@ impl<S: crate::Scope> Engine<S> {
             grants: self.confined(Default::default()),
             schema: core::schema(),
             timeout: TIMEOUT,
-            spec: home.settings.complete(&ExecutorSpec::for_agent(agent, model, Some("low".into()))),
+            spec: home.settings.helper_spec(agent, None),
             binary: home.settings.binary(agent),
             env: Default::default(),
             no_tools: true,

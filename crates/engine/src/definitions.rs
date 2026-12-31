@@ -489,7 +489,24 @@ impl Engine {
     /// The edit sees `\n` line endings and its result keeps the file's own
     /// (#24); a file that mixes both is refused before the edit runs.
     pub(crate) async fn edit_definition(&self, path: &Path, edit: impl FnOnce(&str) -> Result<String>, what: &str) -> Result<String> {
+        self.edit_definition_unless_held(path, None, edit, what).await
+    }
+
+    /// [`Self::edit_definition`] that, given an automation, writes nothing while it is held (AI-F02): the hold is
+    /// looked at again inside the edits lock right before the write, and once more right after it, and a hold that
+    /// began in between puts the old text back. A trip after the second look comes after the write, so no write can
+    /// follow a trip it could have seen.
+    pub(crate) async fn edit_definition_unless_held(
+        &self,
+        path: &Path,
+        held_for: Option<&str>,
+        edit: impl FnOnce(&str) -> Result<String>,
+        what: &str,
+    ) -> Result<String> {
         let _one_at_a_time = self.inner.edits.lock().await;
+        if let Some(a) = held_for {
+            self.refuse_if_held(a).await?;
+        }
         let before = self.registry();
         let rel = self.layout().relative(path);
         let io = |e: std::io::Error| file_error(&rel, e);
@@ -502,6 +519,17 @@ impl Engine {
         let edited = in_shape(&rel, &edit(&text)?, shape)?;
         if edited != original {
             write_atomic(path, &edited, &original).map_err(io)?;
+            if let Some(a) = held_for
+                && let Err(e) = self.refuse_if_held(a).await
+            {
+                // Put back: the caller gets the hold itself (a Conflict) and may wait it out. Not put back (a full disk, a
+                // file saved meanwhile): the file is left as edited, and that is what it is told.
+                let done = format!("{e}. Nothing was changed.");
+                return Err(match self.put_back_file(path, &original, &edited, done.clone(), &e.to_string()) {
+                    EngineError::Invalid(m) if m == done => e,
+                    other => other,
+                });
+            }
             let after = self.reload();
             // Undone if the file has any problem it did not have before (not
             // just more of them: one new problem can replace an old one).

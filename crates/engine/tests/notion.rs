@@ -638,3 +638,65 @@ async fn a_page_that_cannot_be_converted_has_had_its_turn_and_is_not_read_again_
     assert!(!big.ends_with(" 0"), "its turn counted: {big}");
     assert!(walk(&h).lines().any(|l| l.starts_with(&format!("h {} ", uid(2)))));
 }
+
+fn with_unknown(id: &str, title: &str, words: &str, children: &[String]) -> String {
+    let mut v: Value = serde_json::from_str(&answer(id, title, &format!("{words}\n\n{}", kids(children)))).expect("json");
+    v["unknown_block_count"] = json!(1);
+    v.to_string()
+}
+
+/// KN-F01: the root answer says one block was not returned: the child that may sit in it stays until a clean read.
+#[tokio::test]
+async fn a_parent_with_blocks_the_connector_did_not_return_keeps_its_known_children() {
+    let h = harness(&tree(&uid(1)));
+    read_with(&h, &uid(1), "Handbook", "How we work.", &[uid(2), uid(3), uid(4), uid(5)]);
+    for n in 2..=5 {
+        read(&h, &uid(n), &format!("Page {n}"), &format!("words{n}"));
+    }
+    h.e.reindex_pack("wiki").await.expect("indexed");
+    assert_eq!(found(&h, "words5"), 1);
+    an_hour_later(&h, 2);
+    session(&h, &[(FETCH, input(&uid(1)), Ok(with_unknown(&uid(1), "Handbook", "How we work.", &[uid(2), uid(3), uid(4)])))]);
+    h.e.index_pack("wiki").await.expect("refreshed");
+    assert_eq!(found(&h, "words5"), 1, "page 5 must stay on a read that said it did not return all blocks: {:?}", fetches(&h));
+    // Nothing is waiting to be removed because of that read either: a later read that still lists the page keeps it.
+    an_hour_later(&h, 2);
+    session(
+        &h,
+        &[(
+            FETCH,
+            input(&uid(1)),
+            Ok(answer(&uid(1), "Handbook", &format!("How we work.\n\n{}", kids(&[uid(2), uid(3), uid(4), uid(5)])))),
+        )],
+    );
+    for n in 2..=5 {
+        read(&h, &uid(n), &format!("Page {n}"), &format!("words{n}"));
+    }
+    h.e.index_pack("wiki").await.expect("refreshed again");
+    assert_eq!(found(&h, "words5"), 1, "a clean read that lists it keeps it: {:?}", fetches(&h));
+}
+
+/// KN-F01 review: a parent that always returns unknown blocks does not keep a moved page for good: the owner's
+/// Reindex treats what it still does not list as gone.
+#[tokio::test]
+async fn the_owners_reindex_removes_a_page_a_parent_with_unknown_blocks_stopped_listing() {
+    let h = harness(&tree(&uid(1)));
+    read_with(&h, &uid(1), "Handbook", "How we work.", &[uid(2), uid(3), uid(4), uid(5)]);
+    for n in 2..=5 {
+        read(&h, &uid(n), &format!("Page {n}"), &format!("words{n}"));
+    }
+    h.e.reindex_pack("wiki").await.expect("indexed");
+    assert_eq!(found(&h, "words5"), 1);
+    an_hour_later(&h, 2);
+    session(&h, &[(FETCH, input(&uid(1)), Ok(with_unknown(&uid(1), "Handbook", "How we work.", &[uid(2), uid(3), uid(4)])))]);
+    h.e.index_pack("wiki").await.expect("refreshed");
+    assert_eq!(found(&h, "words5"), 1, "the background refresh keeps it");
+    for _ in 0..3 {
+        session(&h, &[(FETCH, input(&uid(1)), Ok(with_unknown(&uid(1), "Handbook", "How we work.", &[uid(2), uid(3), uid(4)])))]);
+        for n in 2..=4 {
+            read(&h, &uid(n), &format!("Page {n}"), &format!("words{n}"));
+        }
+        h.e.reindex_pack("wiki").await.expect("reindexed by the owner");
+    }
+    assert_eq!(found(&h, "words5"), 0, "the owner's Reindex removed it: {:?}", fetches(&h));
+}

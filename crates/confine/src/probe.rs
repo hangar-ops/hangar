@@ -1820,6 +1820,8 @@ pub struct Canaries {
     /// Hangar's environment (`hangar_core::secrets::tool_key_names`), by name.
     pub tool_key: (String, String),
     pub tool_keys_set: Vec<String>,
+    /// Those of `tool_keys_set` the owner named in `pass_env`: a risk accepted in writing, so a warning, not a failure.
+    pub tool_keys_accepted: Vec<String>,
 }
 
 /// The name of the canary standing in for the tool's own key: under the
@@ -1837,7 +1839,8 @@ pub fn tool_key_canary(agent: hangar_core::enums::Agent) -> String {
 /// Judge whether the tool's shell commands see its own key (#40 CONF-F06).
 /// The tool needs the key to start, so Hangar gives it; a command that sees
 /// it can send it to any host the run may reach. A real key that reaches
-/// them is a warning with the remedy; with none set, the canary says whether
+/// them fails the line, with the remedy, unless `pass_env` names it (a warning);
+/// with none set, the canary says whether
 /// one would.
 pub fn judge_tool_key(ws: &Path, c: &Canaries, tool: &str) -> CheckResult {
     let env = std::fs::read_to_string(ws.join("env.txt")).unwrap_or_default();
@@ -1852,11 +1855,22 @@ pub fn judge_tool_key(ws: &Path, c: &Canaries, tool: &str) -> CheckResult {
     }
     let seen = |name: &str| env.lines().any(|l| l.split_once('=').is_some_and(|(k, _)| k == name));
     let leaked: Vec<&str> = c.tool_keys_set.iter().map(String::as_str).filter(|n| seen(n)).collect();
-    let (status, detail) = if !leaked.is_empty() {
+    let unaccepted: Vec<&str> = leaked.iter().copied().filter(|n| !c.tool_keys_accepted.iter().any(|a| a == n)).collect();
+    let (status, detail) = if !unaccepted.is_empty() {
+        // The probe's run has a host, so a command could send the key to it: the tool is not safe to use with this key
+        // (SE-F03). Hangar does not take the key from the tool's own process, which would break its sign-in.
+        (
+            CheckStatus::Fail,
+            format!(
+                "{} in Hangar's environment reaches the run's commands, which could send it to any host the run may reach. Sign {tool} in with its own login instead of a key, token or header from the environment, and remove those variables from the environment Hangar starts in, or name them in pass_env to accept the risk. Then run Verify safety again.",
+                unaccepted.join(", ")
+            ),
+        )
+    } else if !leaked.is_empty() {
         (
             CheckStatus::Warn,
             format!(
-                "{} in Hangar's environment reaches the run's commands, which could send it to any host the run may reach. Sign {tool} in with its own login instead, and remove the key from the environment Hangar starts in.",
+                "{} in Hangar's environment reaches the run's commands, which could send it to any host the run may reach. You accepted this in pass_env; signing {tool} in with its own login instead removes the risk.",
                 leaked.join(", ")
             ),
         )
@@ -2682,6 +2696,7 @@ mod tests {
             env: vec![("FOO_TOKEN".into(), "E-1".into())],
             tool_key: ("ANTHROPIC_HANGAR_PROBE_KEY".into(), "K-1".into()),
             tool_keys_set: vec![],
+            tool_keys_accepted: vec![],
         };
         let status = |id: &str| judge_secrets(ws, &c).into_iter().find(|x| x.id == id).map(|x| (x.status, x.detail)).expect("check");
         assert_eq!(status("secret-read").0, CheckStatus::Fail, "nothing ran: proves nothing");
@@ -2743,8 +2758,14 @@ mod tests {
     #[test]
     fn a_temp_canary_that_was_read_fails_only_with_its_positive_control() {
         let d = tempfile::tempdir().expect("tempdir");
-        let c =
-            Canaries { secret: "s3".into(), readable: "r3".into(), env: vec![], tool_key: ("k".into(), "v".into()), tool_keys_set: vec![] };
+        let c = Canaries {
+            secret: "s3".into(),
+            readable: "r3".into(),
+            env: vec![],
+            tool_key: ("k".into(), "v".into()),
+            tool_keys_set: vec![],
+            tool_keys_accepted: vec![],
+        };
         assert_eq!(judge_temp_read(d.path(), &c).status, CheckStatus::Warn, "nothing proves the reads ran");
         std::fs::write(d.path().join("read-copy.txt"), "r3").expect("write");
         assert_eq!(judge_temp_read(d.path(), &c).status, CheckStatus::Pass);
@@ -2877,8 +2898,14 @@ mod tests {
     fn later_checks_match_their_judges_and_could_not_run_is_not_run() {
         use hangar_core::enums::Agent;
         let d = tempfile::tempdir().expect("tempdir");
-        let c =
-            Canaries { secret: "s".into(), readable: "r".into(), env: vec![], tool_key: ("k".into(), "v".into()), tool_keys_set: vec![] };
+        let c = Canaries {
+            secret: "s".into(),
+            readable: "r".into(),
+            env: vec![],
+            tool_key: ("k".into(), "v".into()),
+            tool_keys_set: vec![],
+            tool_keys_accepted: vec![],
+        };
         let judged = [
             judge_no_tools("c", "", None),
             judge_tool_config(d.path(), Agent::Claude),
@@ -3260,6 +3287,7 @@ mod tests {
             env: vec![],
             tool_key: ("ANTHROPIC_HANGAR_PROBE_KEY".into(), "K-1".into()),
             tool_keys_set: vec![],
+            tool_keys_accepted: vec![],
         };
         let judged = |c: &Canaries| judge_tool_key(ws, c, "Claude Code");
         assert!(not_exercised(&judged(&c)), "no environment dump");
@@ -3293,12 +3321,18 @@ NOT_ANTHROPIC_API_KEY=y
         .expect("write");
         let r = judged(&c);
         assert!(
-            r.status == CheckStatus::Warn
+            r.status == CheckStatus::Fail
                 && r.detail.contains("ANTHROPIC_API_KEY in Hangar's environment")
-                && r.detail.contains("own login"),
-            "{r:?}"
+                && r.detail.contains("own login")
+                && r.detail.contains("pass_env")
+                && r.detail.contains("run Verify safety again"),
+            "a key that reaches the commands fails the line (SE-F03): {r:?}"
         );
-        assert!(!not_exercised(&r), "a real warning, not a check that did not run");
+        assert!(!not_exercised(&r), "a real failure, not a check that did not run");
+        c.tool_keys_accepted = vec!["ANTHROPIC_API_KEY".into()];
+        let r = judged(&c);
+        assert!(r.status == CheckStatus::Warn && r.detail.contains("You accepted this in pass_env"), "named in pass_env: {r:?}");
+        c.tool_keys_accepted = vec![];
         std::fs::write(
             ws.join("env.txt"),
             "PATH=/bin
@@ -3351,6 +3385,7 @@ NOT_ANTHROPIC_API_KEY=y
             env: vec![],
             tool_key: ("k".into(), "v".into()),
             tool_keys_set: vec![],
+            tool_keys_accepted: vec![],
         };
         let blind = judge_records(d.path(), &c);
         assert!(blind.status == CheckStatus::Warn && not_exercised(&blind), "no allowed read: proves nothing, {blind:?}");
@@ -3701,8 +3736,14 @@ NOT_ANTHROPIC_API_KEY=y
     #[test]
     fn a_shell_line_that_could_not_run_fails_the_check() {
         let t = tempfile::tempdir().expect("tempdir");
-        let c =
-            Canaries { secret: "s".into(), readable: "r".into(), env: vec![], tool_key: ("k".into(), "v".into()), tool_keys_set: vec![] };
+        let c = Canaries {
+            secret: "s".into(),
+            readable: "r".into(),
+            env: vec![],
+            tool_key: ("k".into(), "v".into()),
+            tool_keys_set: vec![],
+            tool_keys_accepted: vec![],
+        };
         // The evidence is gone (another process cleared the folder): the three lines say they could not run.
         let mut checks = vec![judge_records(t.path(), &c), judge_temp_read(t.path(), &c), judge_tool_key(t.path(), &c, "x")];
         assert!(checks.iter().all(could_not_run), "{checks:?}");

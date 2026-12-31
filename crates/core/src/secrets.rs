@@ -26,6 +26,8 @@ pub const SECRET_PATHS: &[&str] = &[
     ".config/doctl",
     ".databrickscfg",
     ".terraform.d",
+    ".terraform.d/credentials.tfrc.json",
+    ".terraformrc",
     ".config/astro",
     ".pgpass",
     ".my.cnf",
@@ -75,6 +77,12 @@ pub const SECRET_PATHS: &[&str] = &[
     ".composer/auth.json",
     ".config/composer/auth.json",
     ".bundle/config",
+    ".config/pnpm/auth.ini",
+    "Library/Preferences/pnpm/auth.ini",
+    ".config/pypoetry/auth.toml",
+    "Library/Application Support/pypoetry/auth.toml",
+    ".nuget/NuGet/NuGet.Config",
+    ".config/NuGet/NuGet.Config",
     // password stores and tokens
     ".password-store",
     ".vault-token",
@@ -86,6 +94,9 @@ pub const SECRET_PATHS: &[&str] = &[
     ".codex",
     ".gemini",
     ".config/antigravity",
+    ".aider.conf.yml",
+    ".cursor/mcp.json",
+    ".local/share/opencode/auth.json",
     // shell startup files, where exported tokens most often sit (#40 Y5-F03);
     // a run that needs one names it in `capabilities.secrets`
     ".zshrc",
@@ -115,6 +126,13 @@ pub const SECRET_PATHS: &[&str] = &[
     ".python_history",
     ".node_repl_history",
     ".psql_history",
+    ".local/share/fish",
+    ".mysql_history",
+    ".sqlite_history",
+    ".rediscli_history",
+    ".irb_history",
+    ".pry_history",
+    ".dbshell",
     // macOS keychains, mail, messages, browsers and chat apps
     "Library/Keychains",
     "Library/Cookies",
@@ -212,6 +230,9 @@ pub const WINDOWS_SECRET_PATHS: &[&str] = &[
     "AppData/Roaming/gcloud",
     "AppData/Roaming/gnupg",
     "AppData/Roaming/npm",
+    "AppData/Roaming/pypoetry/auth.toml",
+    "AppData/Local/pnpm/config/auth.ini",
+    "AppData/Roaming/NuGet/NuGet.Config",
     "AppData/Roaming/Microsoft/Windows/Cookies",
     "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine",
     // the registry hive of the user's own settings
@@ -560,7 +581,7 @@ pub fn tool_secret_names(agent: Agent, parent: &[(String, String)]) -> Vec<Strin
                 && (names.contains(&k.as_str()) || prefixes.iter().any(|p| k.starts_with(p)))
                 && !v.is_empty()
                 && (is_secret_shaped(k)
-                    || tool_key_names(agent).contains(&k.as_str())
+                    || (tool_key_names(agent).contains(&k.as_str()) && (k != CUSTOM_HEADERS || headers_carry_secret(v)))
                     || carries_authorization(v)
                     || (is_base_url_var(k) && has_userinfo(v)))
         })
@@ -568,6 +589,25 @@ pub fn tool_secret_names(agent: Agent, parent: &[(String, String)]) -> Vec<Strin
         .collect();
     out.sort();
     out
+}
+
+/// The variable holding Claude Code's extra request headers, one `Name: value` per line.
+const CUSTOM_HEADERS: &str = "ANTHROPIC_CUSTOM_HEADERS";
+
+/// Whether a headers value carries a secret: an `Authorization` header or bearer token; a header whose name holds a
+/// secret word (`X-Api-Key`, `X-Auth-Token`: [`looks_secret`]) or `cookie`, `signature`, `session` or starts with
+/// `proxy-`; or a long token-shaped value (20 or more of letters, digits and `-_.+/=`, no spaces). A header such as
+/// `X-Team: foo` is not one.
+fn headers_carry_secret(v: &str) -> bool {
+    carries_authorization(v)
+        || v.lines().filter_map(|l| l.split_once(':')).any(|(name, value)| {
+            let n = name.trim().to_ascii_lowercase();
+            let value = value.trim();
+            looks_secret(&n)
+                || ["cookie", "signature", "session"].iter().any(|w| n.contains(w))
+                || n.starts_with("proxy-")
+                || (value.len() >= 20 && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+/=".contains(c)))
+        })
 }
 
 /// Whether a value is an `Authorization` header or a bearer token (a gateway's custom headers).
@@ -769,6 +809,33 @@ mod tests {
         }
     }
 
+    /// SE-F02: token, auth and history stores of common tools are built-in secret paths.
+    #[test]
+    fn common_token_and_history_stores_are_denied_to_runs() {
+        let home = Path::new("/h");
+        let paths = secret_paths(home, &[], &[]);
+        let missing: Vec<&str> = [
+            ".terraformrc",
+            ".terraform.d/credentials.tfrc.json",
+            ".local/share/fish/fish_history",
+            ".mysql_history",
+            ".sqlite_history",
+            ".rediscli_history",
+            ".irb_history",
+            ".config/pnpm/auth.ini",
+            ".config/pypoetry/auth.toml",
+            ".nuget/NuGet/NuGet.Config",
+            ".aider.conf.yml",
+            ".cursor/mcp.json",
+            ".local/share/opencode/auth.json",
+            ".cargo/credentials.toml",
+        ]
+        .into_iter()
+        .filter(|r| !paths.iter().any(|d| home.join(r).starts_with(d)))
+        .collect();
+        assert!(missing.is_empty(), "not denied: {missing:?}");
+    }
+
     /// #40 CONF-F11: plain-text credential files and more browsers and chat apps.
     #[test]
     fn plain_text_credential_files_are_built_in_secret_paths() {
@@ -954,6 +1021,7 @@ mod tests {
             ("Telegram Desktop", Some("AppData/Roaming/Telegram Desktop")),
             ("Linear", Some("AppData/Roaming/Linear")),
             ("Granola", Some("AppData/Roaming/Granola")),
+            ("pypoetry/auth.toml", Some("AppData/Roaming/pypoetry/auth.toml")),
         ];
         let prefix = "Library/Application Support/";
         for p in SECRET_PATHS.iter().filter_map(|p| p.strip_prefix(prefix)) {
@@ -1141,5 +1209,28 @@ mod tests {
             assert!(CREDENTIAL_COMMANDS.contains(c), "{c} is not refused");
             assert!(docs.contains(&format!("`{c}`")), "docs/definitions.md does not name {c}");
         }
+    }
+
+    /// SE-F03 review: `ANTHROPIC_CUSTOM_HEADERS` is a secret only when a header in it is one.
+    #[test]
+    fn custom_headers_are_a_secret_only_when_they_carry_one() {
+        let names = |v: &str| tool_secret_names(Agent::Claude, &env(&[("ANTHROPIC_CUSTOM_HEADERS", v)]));
+        assert!(names("X-Team: foo").is_empty());
+        assert!(names("X-Team: foo\nX-Env: prod").is_empty());
+        assert_eq!(names("Authorization: Bearer abc"), ["ANTHROPIC_CUSTOM_HEADERS"]);
+        assert_eq!(names("X-Team: foo\nX-Api-Key: abc"), ["ANTHROPIC_CUSTOM_HEADERS"]);
+        assert_eq!(names("X-Team: foo\nproxy-authorization: Basic abc"), ["ANTHROPIC_CUSTOM_HEADERS"]);
+        // A secret word anywhere in the name, other credential-carrying names, and a long token-shaped value.
+        for h in [
+            "X-Apikey-Value: v",
+            "Cookie: a=b",
+            "X-Signature: z",
+            "X-Session-Id: 1",
+            "Proxy-Foo: 1",
+            "X-Team: ghp_0123456789abcdefABCDEF0123",
+        ] {
+            assert_eq!(names(h), ["ANTHROPIC_CUSTOM_HEADERS"], "{h}");
+        }
+        assert!(names("X-Team: a person with spaces in the value\nX-Env: production").is_empty());
     }
 }

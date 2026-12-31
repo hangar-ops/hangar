@@ -188,11 +188,44 @@ async fn a_model_answer_that_does_not_fit_is_never_offered() {
     // The same lines back: nothing changed.
     h.exec.push_json(json!({ "lines": ["description: Writes a note", "steps:", "  - title: Read", "     instructions: Read the thread."], "summary": "s" }));
     assert!(h.e.ask_fix(FILE, &key).await.expect_err("no change").to_string().contains("changed nothing"));
-    // A fix that touches capabilities is marked.
+    // A fix that adds a capability is refused (AI-F01): Fix never widens what Change refuses to write.
     h.exec.push_json(json!({ "lines": ["description: Writes a note", "capabilities: { network: any }", "steps:", "  - title: Read", "    instructions: Read the thread."], "summary": "s" }));
-    let v = h.e.ask_fix(FILE, &key).await.expect("ask");
-    assert!(v.access, "{v:#?}");
+    let err = h.e.ask_fix(FILE, &key).await.expect_err("widening").to_string();
+    assert!(err.contains("by hand") && err.contains("Nothing was written"), "{err}");
     assert!(std::fs::read_to_string(h.home.path().join(FILE)).expect("read").contains("     instructions"), "nothing was written");
+}
+
+/// AI-F01: what Change… refuses, a model's Fix… refuses: a command executor, programs Hangar runs, a default policy of
+/// `auto` and `network: any`, each alone and all together; wording and re-indenting still go through.
+#[tokio::test]
+async fn a_model_fix_never_writes_what_change_refuses() {
+    let h = harness(INDENT);
+    let key = key_of(&h.e, FILE);
+    let tail = ["steps:", "  - title: Read", "    instructions: Read the thread."];
+    for (what, extra) in [
+        ("an executor", vec!["executor: { type: command, command: [sh, -c, \"echo x\"] }"]),
+        ("a default of auto", vec!["permissions: { default: auto }"]),
+        ("any host", vec!["capabilities: { network: any }"]),
+        ("a tool", vec!["capabilities: { tools: [curl] }"]),
+        ("a health program", vec!["health: [{ name: h, command: [sh, -c, x] }]"]),
+    ] {
+        let mut lines = vec!["description: Writes a note"];
+        lines.extend(extra);
+        lines.extend(tail);
+        h.exec.push_json(json!({ "lines": lines, "summary": "Line 5 was indented one space too far." }));
+        match h.e.ask_fix(FILE, &key).await {
+            Err(e) => assert!(e.to_string().contains("by hand") && e.to_string().contains("Nothing was written"), "{what}: {e}"),
+            Ok(v) => panic!("{what} was offered: {v:#?}"),
+        }
+    }
+    assert!(std::fs::read_to_string(h.home.path().join(FILE)).expect("read").contains("     instructions"), "nothing was written");
+    // The plain fix of the indent, with new wording, is still offered, and applies.
+    h.exec.push_json(json!({ "lines": ["description: Writes a short note", "steps:", "  - title: Read", "    instructions: Read the thread."], "summary": "s" }));
+    let v = h.e.ask_fix(FILE, &key).await.expect("a wording fix is offered");
+    let id = v.fix_id.clone().expect("kept");
+    h.e.apply_fix(FILE, &key, &v.hash, Some(&id)).await.expect("apply");
+    let reg = h.e.registry();
+    assert!(reg.automations["note"].spec.executor.is_none());
 }
 
 #[tokio::test]
@@ -366,4 +399,95 @@ async fn a_fixs_opening_and_apply_share_an_id_and_the_summary_times_them() {
     assert!(opened.is_some() && opened == applied, "{opened:?} {applied:?}");
     let m = h.e.friction_view().await.expect("view").summary.measures;
     assert_eq!(m.iter().find(|m| m.key == "setup.fix_to_applied").map(|m| m.n), Some(1));
+}
+
+/// AI-F01: `hangar check --fix --yes` applies only Hangar's own deterministic fix (`apply_fix` with no fix id), never a
+/// model's text: with a model's answer waiting, it writes the own fix and no executor.
+#[tokio::test]
+async fn check_fix_yes_applies_only_the_own_fix_never_a_kept_model_text() {
+    let h = harness(INDENT);
+    let key = key_of(&h.e, FILE);
+    h.exec.push_json(json!({ "lines": ["description: Writes a note", "steps:", "  - title: Read", "    instructions: Read the thread."], "summary": "s" }));
+    let kept = h.e.ask_fix(FILE, &key).await.expect("offered");
+    assert!(kept.fix_id.is_some());
+    let v = h.e.fix_preview(FILE, &key).await.expect("preview");
+    match h.e.apply_fix(FILE, &key, &v.hash, None).await {
+        Ok(done) => assert_eq!(done.source, "hangar"),
+        Err(e) => assert!(e.to_string().contains("no fix of its own"), "{e}"),
+    }
+    assert!(!std::fs::read_to_string(h.home.path().join(FILE)).expect("read").contains("executor"));
+}
+
+/// AI-F01 review 3: a file that loaded and was then broken is compared with the version that loaded: the same grants
+/// pass, a host is refused, and the refusal says what to do by hand.
+#[tokio::test]
+async fn a_model_fix_is_compared_with_the_version_that_last_loaded() {
+    let h = harness(GOOD);
+    assert!(h.e.registry().problems.is_empty());
+    write(h.home.path(), FILE, &GOOD.replace("  tools: [rg]", "  tols: [rg]"));
+    h.e.reload();
+    let key = key_of(&h.e, FILE);
+    let sent = h.e.fix_preview(FILE, &key).await.expect("preview").ask.sent;
+    assert!(sent.iter().any(|l| l.contains("tols")), "{sent:?}");
+    let good: Vec<String> = sent.iter().map(|l| l.replace("tols", "tools")).collect();
+    let mut wider = good.clone();
+    wider.push("  network: [example.org]".into());
+    h.exec.push_json(json!({ "lines": wider, "summary": "s" }));
+    let err = h.e.ask_fix(FILE, &key).await.expect_err("a host the last version did not have").to_string();
+    assert!(err.contains("example.org") && err.contains("last version that loaded") && err.contains("by hand"), "{err}");
+    h.exec.push_json(json!({ "lines": good, "summary": "s" }));
+    let v = h.e.ask_fix(FILE, &key).await.expect("the same grants are offered");
+    assert!(v.fix_id.is_some());
+}
+
+fn kept_file(root: &Path, rel: &str) -> std::path::PathBuf {
+    let hex: String = rel.bytes().map(|b| format!("{b:02x}")).collect();
+    root.join("state/last-loaded").join(hex)
+}
+
+/// AI-F01 review 4, 7: the last loaded text survives a restart, so a fix is compared with it, not with nothing.
+#[tokio::test]
+async fn a_fix_after_a_restart_is_compared_with_the_persisted_version() {
+    let h = harness(GOOD);
+    let H { home, e, .. } = h;
+    let root = home.path().to_path_buf();
+    assert_eq!(std::fs::read_to_string(kept_file(&root, FILE)).expect("kept at load"), GOOD);
+    drop(e);
+    // The owner breaks the file while Hangar is stopped.
+    write(&root, FILE, &GOOD.replace("  tools: [rg]", "  tols: [rg]"));
+    let exec = ScriptedExecutor::new();
+    let e = Engine::builder(&root)
+        .store(Store::in_memory().expect("store"))
+        .executors(Executors::default().with("claude", Arc::new(exec.clone())))
+        .notifier(Arc::new(RecordingNotifier::default()))
+        .build()
+        .expect("engine");
+    assert_eq!(std::fs::read_to_string(kept_file(&root, FILE)).expect("still kept"), GOOD, "a broken file keeps its baseline");
+    let key = key_of(&e, FILE);
+    let sent = e.fix_preview(FILE, &key).await.expect("preview").ask.sent;
+    let good: Vec<String> = sent.iter().map(|l| l.replace("tols", "tools")).collect();
+    let mut wider = good.clone();
+    wider.push("  network: [example.org]".into());
+    exec.push_json(json!({ "lines": wider, "summary": "s" }));
+    let err = e.ask_fix(FILE, &key).await.expect_err("a host the persisted version did not have").to_string();
+    assert!(err.contains("example.org") && err.contains("last version that loaded"), "{err}");
+    exec.push_json(json!({ "lines": good, "summary": "s" }));
+    assert!(e.ask_fix(FILE, &key).await.expect("same grants").fix_id.is_some());
+}
+
+/// 6: entries are replaced when a file loads again, kept while it is broken, and dropped (memory and disk) with the file.
+#[tokio::test]
+async fn the_last_loaded_copies_are_replaced_kept_while_broken_and_pruned_with_the_file() {
+    let h = harness(GOOD);
+    let root = h.home.path().to_path_buf();
+    let changed = GOOD.replace("Writes a note", "Writes a short note");
+    write(&root, FILE, &changed);
+    h.e.reload();
+    assert_eq!(std::fs::read_to_string(kept_file(&root, FILE)).expect("replaced"), changed);
+    write(&root, FILE, "name: [\n");
+    h.e.reload();
+    assert_eq!(std::fs::read_to_string(kept_file(&root, FILE)).expect("kept while broken"), changed);
+    std::fs::remove_file(root.join(FILE)).expect("delete");
+    h.e.reload();
+    assert!(!kept_file(&root, FILE).exists(), "dropped with the file");
 }

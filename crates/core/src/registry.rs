@@ -97,9 +97,17 @@ pub struct Registry {
     /// Changes whenever a definition file changes; see [`fingerprint`]. Taken before anything is read, so a file
     /// saved while the load runs differs from it and the next check loads it again.
     pub fingerprint: u64,
+    /// The text of every definition file the loader read, by path relative to the home. A file with no entry in
+    /// `problems` loaded: its text is what Fix compares a model's version with (AI-F01, `deffix::model_fix_refusal`).
+    pub texts: BTreeMap<String, String>,
 }
 
 impl Registry {
+    /// The texts of the files that loaded without a problem.
+    pub fn loaded_texts(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.texts.iter().filter(|(rel, _)| !self.problems.iter().any(|p| &p.file == *rel))
+    }
+
     /// Load the home at `root`.
     pub fn load(root: impl Into<PathBuf>) -> Registry {
         Self::load_with(root, None)
@@ -118,7 +126,7 @@ impl Registry {
     fn load_with(root: impl Into<PathBuf>, overlay: Option<BTreeMap<PathBuf, Option<String>>>) -> Registry {
         let layout = Layout::new(root);
         let fingerprint = fingerprint(layout.root());
-        let mut l = Loader { layout: layout.clone(), problems: Vec::new(), overlay: overlay.unwrap_or_default() };
+        let mut l = Loader { layout: layout.clone(), problems: Vec::new(), overlay: overlay.unwrap_or_default(), texts: BTreeMap::new() };
         let settings = l.settings();
         let connectors = l.map_file::<ConnectorsFile, _>(&layout.connectors(), "connector", |c: &ConnectorSpec| c.validate());
         let actions = l.map_file::<ActionsFile, _>(&layout.actions(), "action", |a: &ActionSpec| a.validate());
@@ -139,6 +147,7 @@ impl Registry {
             connectors,
             actions,
             problems: l.problems,
+            texts: l.texts,
             profile: Default::default(),
             profile_uses: BTreeMap::new(),
         };
@@ -424,6 +433,8 @@ struct Loader {
     problems: Vec<Problem>,
     /// Files that exist only in a preview (#89), by absolute path; `None` is a file that is not there.
     overlay: BTreeMap<PathBuf, Option<String>>,
+    /// What was read, by path relative to the home.
+    texts: BTreeMap<String, String>,
 }
 
 /// The largest definition file Hangar reads. A small file can still expand a lot through YAML aliases, which the
@@ -437,6 +448,12 @@ impl Loader {
     }
 
     fn read(&mut self, path: &Path, kind: Option<&'static str>, id: Option<&str>) -> Option<String> {
+        let text = self.read_text(path, kind, id)?;
+        self.texts.insert(self.layout.relative(path), text.clone());
+        Some(text)
+    }
+
+    fn read_text(&mut self, path: &Path, kind: Option<&'static str>, id: Option<&str>) -> Option<String> {
         if let Some(over) = self.overlay.get(path) {
             let text = over.clone()?;
             if text.len() as u64 > MAX_DEFINITION_BYTES {

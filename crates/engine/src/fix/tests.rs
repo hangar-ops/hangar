@@ -139,3 +139,83 @@ async fn a_fix_that_cannot_be_put_back_says_the_file_is_left_as_edited() {
     assert!(err.to_string().contains("was put back") && err.to_string().contains("Nothing was changed"), "{err}");
     assert_eq!(std::fs::read_to_string(&path).expect("read"), broken);
 }
+
+/// AI-F02 review: a definition edit made for a held automation writes nothing, also when the hold began after the
+/// caller's own check and while the edit waited for the edits lock.
+#[tokio::test]
+async fn an_edit_for_an_automation_held_meanwhile_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    std::fs::write(root.join("hangar.yaml"), "notifications: false\nclaude_binary: sh\n").expect("settings");
+    std::fs::create_dir_all(root.join("automations/note")).expect("mkdir");
+    let path = root.join("automations/note/automation.yaml");
+    let text = "name: Note\nsteps:\n  - { title: Read, instructions: Read it. }\n";
+    std::fs::write(&path, text).expect("write");
+    let e = Engine::builder(root).store(hangar_store::Store::in_memory().expect("store")).build().expect("engine");
+    let edit = |t: &str| Ok(t.replace("Read it.", "Read it twice."));
+    // Not held: it is written.
+    e.edit_definition_unless_held(&path, Some("note"), edit, "this").await.expect("written");
+    assert!(std::fs::read_to_string(&path).expect("read").contains("twice"));
+    std::fs::write(&path, text).expect("restore");
+    // Held after the caller's look, while the edit waits for the lock.
+    let lock = e.inner.edits.lock().await;
+    let (e2, p2) = (e.clone(), path.clone());
+    let waiting = tokio::spawn(async move { e2.edit_definition_unless_held(&p2, Some("note"), edit, "this").await });
+    e.inner.store.trip("note", "run-1").await.expect("held");
+    drop(lock);
+    let err = waiting.await.expect("task").expect_err("held");
+    assert!(matches!(&err, EngineError::Conflict(m) if m.contains("is held after")), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), text, "nothing was written");
+}
+
+/// Trips `note` from inside a hook, which cannot await: on a thread of its own with its own runtime.
+fn trip_from_hook(store: hangar_store::Store) {
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        rt.block_on(store.trip("note", "run-1")).expect("held");
+    })
+    .join()
+    .expect("tripped");
+}
+
+/// AI-F02 review E: a hold that begins right after the write puts the old text back and gives the hold itself (a
+/// Conflict); when the old text cannot be put back, the file is said to be left as edited, never "nothing was written".
+#[tokio::test]
+async fn a_hold_seen_after_the_write_puts_the_text_back_or_says_it_could_not() {
+    for put_back_fails in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::write(root.join("hangar.yaml"), "notifications: false\nclaude_binary: sh\n").expect("settings");
+        std::fs::create_dir_all(root.join("automations/note")).expect("mkdir");
+        let path = root.join("automations/note/automation.yaml");
+        let text = "name: Note\nsteps:\n  - { title: Read, instructions: Read it. }\n";
+        std::fs::write(&path, text).expect("write");
+        let e = Engine::builder(root).store(hangar_store::Store::in_memory().expect("store")).build().expect("engine");
+        let (store, save) = (e.inner.store.clone(), path.clone());
+        let writes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = writes.clone();
+        crate::definitions::ON_STEP.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |step| {
+                if step == crate::definitions::Step::Displaced && counted.get() == 0 {
+                    counted.set(1);
+                    trip_from_hook(store.clone());
+                }
+                // The put-back is the second write: the owner saves the file just before its swap.
+                if step == crate::definitions::Step::Written && counted.get() == 1 && put_back_fails {
+                    counted.set(2);
+                    std::fs::write(&save, "name: Saved by the owner\n").expect("save");
+                }
+            }));
+        });
+        let edit = |t: &str| Ok(t.replace("Read it.", "Read it twice."));
+        let err = e.edit_definition_unless_held(&path, Some("note"), edit, "this").await.expect_err("held");
+        crate::definitions::ON_STEP.with(|h| *h.borrow_mut() = None);
+        if put_back_fails {
+            assert!(matches!(&err, EngineError::Invalid(m) if m.contains("left as edited")), "{err}");
+            assert_eq!(std::fs::read_to_string(&path).expect("read"), "name: Saved by the owner\n");
+        } else {
+            assert!(matches!(&err, EngineError::Conflict(m) if m.contains("is held after")), "{err}");
+            assert_eq!(std::fs::read_to_string(&path).expect("read"), text, "put back");
+        }
+    }
+}

@@ -622,6 +622,17 @@ pub async fn app(reg: &Registry, free_gb: Option<f64>, desktop: &crate::notify::
             Some("Fix the analyse: block in hangar.yaml".into()),
         ));
     }
+    // A helper model that belongs to another AI tool than the one it is sent to (PA-F01).
+    for (field, w) in reg.settings.warnings() {
+        checks.push(result(
+            format!("home-model:{field}"),
+            "settings",
+            "Helper model",
+            CheckStatus::Warn,
+            w,
+            Some("Set agents.<tool>.triage_model in hangar.yaml for each tool".into()),
+        ));
+    }
     let passed: Vec<&str> = reg.settings.pass_env.iter().map(String::as_str).filter(|v| hangar_core::secrets::looks_secret(v)).collect();
     if !passed.is_empty() {
         checks.push(result(

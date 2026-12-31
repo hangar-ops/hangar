@@ -349,6 +349,12 @@ impl<S: crate::Scope> Engine<S> {
 }
 
 impl Engine {
+    /// The text `file` had the last time it loaded without a problem in this session, if it ever did: what a model's
+    /// fix of it is compared with (`deffix::model_fix_refusal`).
+    pub(crate) fn last_loaded(&self, file: &str) -> Option<String> {
+        self.inner.last_loaded.lock().ok()?.get(file).cloned()
+    }
+
     /// Ask the default AI tool for a fix of the lines around the problem.
     /// Its answer is checked and kept for Apply; nothing is written.
     pub async fn ask_fix(&self, file: &str, key: &str) -> Result<FixView> {
@@ -393,6 +399,10 @@ impl Engine {
         }
         if let Some(still) = deffix::syntax_problem(kind, &new_text) {
             return Err(EngineError::Invalid(format!("With its change the file still does not load: {still}. Nothing was written.")));
+        }
+        // What Change… refuses (a program Hangar runs, a widening) a model's fix never writes either (AI-F01).
+        if let Some(why) = deffix::model_fix_refusal(kind, &text, self.last_loaded(file).as_deref(), &new_text) {
+            return Err(EngineError::Invalid(format!("{}'s answer was not offered: {why}. Nothing was written.", ask.tool)));
         }
         let (diff, changed_old, changed_new) = window_diff(lo, &old, &with);
         let access = !deffix::plain_change(kind, &text, &new_text, &changed_old, &changed_new);
@@ -452,7 +462,7 @@ impl<S: crate::Scope> Engine<S> {
              ## The format of this kind of file\n\n{reference}\n",
             p.file, p.message,
         );
-        let mut spec = reg.settings.complete(&ExecutorSpec::for_agent(agent, reg.settings.triage_model.clone(), Some("low".into())));
+        let mut spec = reg.settings.helper_spec(agent, None);
         if let ExecutorSpec::Claude { max_budget_usd, .. } = &mut spec {
             *max_budget_usd = Some(ASK_CAP_USD);
         }
@@ -519,6 +529,10 @@ impl Engine {
                     EngineError::Conflict("this suggestion is no longer kept (30 minutes, or Hangar restarted): ask again".into())
                 })?;
                 kept.retain(|x| x.id != id);
+                // Checked again at Apply, on the file as it is now.
+                if let Some(why) = deffix::model_fix_refusal(kind, &text, self.last_loaded(file).as_deref(), &k.text) {
+                    return Err(EngineError::Invalid(format!("this suggestion is not applied: {why}. Nothing was written.")));
+                }
                 (k.text, k.tool, vec![])
             }
             None => {

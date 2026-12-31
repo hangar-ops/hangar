@@ -69,7 +69,7 @@ impl<S: crate::Scope> Engine<S> {
     pub async fn triage_view(&self) -> Result<TriageView> {
         let reg = self.registry();
         let agent = reg.settings.default_agent;
-        let model = reg.settings.triage_model.clone().map_or_else(|| agent.name().to_string(), |m| format!("{} · {m}", agent.name()));
+        let model = reg.settings.triage_model_for(agent).map_or_else(|| agent.name().to_string(), |m| format!("{} · {m}", agent.name()));
         let since = self.now() - Duration::days(WINDOW_DAYS);
         let items = self.inner.store.triaged_hand_items().await?;
         let triaged: Vec<_> = items

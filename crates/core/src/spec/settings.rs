@@ -224,6 +224,9 @@ impl Settings {
             if let Some(why) = a.model.as_deref().and_then(crate::outside::model_problem) {
                 p.push(format!("`agents.{agent}.model`: {why}"));
             }
+            if let Some(why) = a.triage_model.as_deref().and_then(crate::outside::model_problem) {
+                p.push(format!("`agents.{agent}.triage_model`: {why}"));
+            }
             if let Some(e) = &a.effort
                 && !agent.efforts().contains(&e.as_str())
             {
@@ -269,6 +272,65 @@ impl Settings {
             None => spec.clone(),
         }
     }
+
+    /// The model the helper calls (triage, draft check, describe, analyse, change, fix, talk, compose, derive) use on
+    /// `agent` (PA-F01): `agents.<tool>.triage_model` when set, else the top-level `triage_model`.
+    pub fn triage_model_for(&self, agent: Agent) -> Option<String> {
+        self.agents.get(&agent).and_then(|a| a.triage_model.clone()).or_else(|| self.triage_model.clone())
+    }
+
+    /// The one place every no-tools helper call picks its tool's spec: `agent` with the helper model
+    /// ([`Self::triage_model_for`], or `model` when the call has its own), low effort, and the tool's defaults filled in.
+    pub fn helper_spec(&self, agent: Agent, model: Option<String>) -> ExecutorSpec {
+        self.complete(&ExecutorSpec::for_agent(agent, model.or_else(|| self.triage_model_for(agent)), Some("low".into())))
+    }
+
+    /// Things that are legal but probably not what was meant: a helper model that belongs to another AI tool than the
+    /// one it would be sent to. Not load problems (a bad `hangar.yaml` falls back to defaults), shown by Health.
+    pub fn warnings(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let default = self.default_agent;
+        if self.agents.get(&default).is_some_and(|a| a.triage_model.is_some()) {
+            // The per-tool value wins; the top-level one is not sent to this tool.
+        } else if let Some(m) = &self.triage_model
+            && let Some(owner) = model_family(m)
+            && owner != default
+        {
+            out.push(("triage_model".to_string(), format!(
+                "`triage_model: {m}` is a {} model, but the default AI tool is {}: the helper calls (triage, draft check, describe, analyse, change, fix, talk, compose, derive) would send it there. Set `agents.{default}.triage_model`, or `agents.{owner}.triage_model` for the other tool",
+                owner.name(),
+                default.name()
+            )));
+        }
+        for (agent, a) in &self.agents {
+            if let Some(m) = &a.triage_model
+                && let Some(owner) = model_family(m)
+                && owner != *agent
+            {
+                out.push((
+                    format!("agents.{agent}.triage_model"),
+                    format!("`agents.{agent}.triage_model: {m}` is a {} model, but this is the setting of {}", owner.name(), agent.name()),
+                ));
+            }
+        }
+        out
+    }
+}
+
+/// The AI tool a model name clearly belongs to (`haiku`, `sonnet`, `opus` and `claude-*`: Claude Code; `gpt-*`: Codex;
+/// `gemini-*`: Antigravity), or `None` for a name that says nothing.
+pub fn model_family(model: &str) -> Option<Agent> {
+    let m = model.trim().to_ascii_lowercase();
+    let alias = |a: &str| m == a || m.strip_prefix(a).is_some_and(|r| r.starts_with(['-', '[', ':']));
+    if m.starts_with("claude-") || ["haiku", "sonnet", "opus"].iter().any(|a| alias(a)) {
+        Some(Agent::Claude)
+    } else if m.starts_with("gpt-") {
+        Some(Agent::Codex)
+    } else if m.starts_with("gemini-") {
+        Some(Agent::Antigravity)
+    } else {
+        None
+    }
 }
 
 /// One AI tool's settings in `hangar.yaml`.
@@ -281,6 +343,10 @@ pub struct AgentSettings {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The model this tool's helper calls use (triage, draft check, describe, analyse, change, fix, talk, compose,
+    /// derive). Wins over the top-level `triage_model`, which is one name for whichever tool is the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triage_model: Option<String>,
     /// Run Verify safety by itself when the tool's version changes (#42). On unless `false`:
     /// off keeps the button as the only way to verify.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -290,6 +356,52 @@ pub struct AgentSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parsed(text: &str) -> Settings {
+        crate::yaml::from_str::<Settings>(text).expect("settings")
+    }
+
+    /// PA-F01: one name per tool; the top-level one still works for the default tool.
+    #[test]
+    fn the_helper_model_is_per_tool_and_the_per_tool_one_wins() {
+        let s = parsed("default_agent: codex\ntriage_model: gpt-5\nagents:\n  claude: { triage_model: haiku }\n");
+        assert_eq!(s.triage_model_for(Agent::Claude).as_deref(), Some("haiku"));
+        assert_eq!(s.triage_model_for(Agent::Codex).as_deref(), Some("gpt-5"), "the top-level value still works");
+        let s = parsed("default_agent: codex\ntriage_model: haiku\nagents:\n  codex: { triage_model: gpt-5, model: gpt-6 }\n");
+        assert_eq!(s.triage_model_for(Agent::Codex).as_deref(), Some("gpt-5"));
+        assert_eq!(s.helper_spec(Agent::Codex, None).model(), Some("gpt-5"));
+        assert_eq!(s.helper_spec(Agent::Codex, Some("own".into())).model(), Some("own"), "a call's own model wins");
+        assert!(s.validate().is_empty() && s.warnings().is_empty());
+        let bad = parsed("agents:\n  codex: { triage_model: \"a b\" }\n");
+        assert!(bad.validate().iter().any(|p| p.contains("agents.codex.triage_model")));
+    }
+
+    #[test]
+    fn a_top_level_model_of_another_tool_is_warned_about() {
+        for (default, model, warns) in [
+            ("codex", "haiku", true),
+            ("codex", "claude-sonnet-4", true),
+            ("antigravity", "opus", true),
+            ("claude", "gpt-5", true),
+            ("claude", "gemini-3", true),
+            ("claude", "haiku", false),
+            ("codex", "gpt-5", false),
+            ("antigravity", "gemini-3-flash", false),
+            ("codex", "o3-custom", false),
+        ] {
+            let s = parsed(&format!("default_agent: {default}\ntriage_model: {model}\n"));
+            assert_eq!(!s.warnings().is_empty(), warns, "{default} {model}: {:?}", s.warnings());
+        }
+        let covered = parsed("default_agent: codex\ntriage_model: haiku\nagents:\n  codex: { triage_model: gpt-5 }\n");
+        assert!(covered.warnings().is_empty(), "the per-tool value wins, so the top-level one is not sent");
+        let wrong = parsed("agents:\n  codex: { triage_model: haiku }\n");
+        assert_eq!(wrong.warnings().len(), 1);
+        // Health's check ids come from the field, so a second warning never renumbers the first.
+        assert_eq!(wrong.warnings()[0].0, "agents.codex.triage_model");
+        let both = parsed("default_agent: codex\ntriage_model: haiku\nagents:\n  antigravity: { triage_model: haiku }\n");
+        let fields: Vec<String> = both.warnings().into_iter().map(|w| w.0).collect();
+        assert_eq!(fields, ["triage_model", "agents.antigravity.triage_model"]);
+    }
 
     #[test]
     fn day_counts_and_the_workspace_cap_are_bounded() {

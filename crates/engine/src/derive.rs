@@ -47,8 +47,7 @@ Answer only with the JSON object; the text is plain prose, no links to follow an
 /// The tool and model a derivation runs on, as text for its spec hash.
 fn tool_of(reg: &hangar_core::Registry, d: &Derivation) -> (hangar_core::enums::Agent, ExecutorSpec) {
     let agent = reg.settings.default_agent;
-    let model = d.model.clone().or_else(|| reg.settings.triage_model.clone());
-    (agent, reg.settings.complete(&ExecutorSpec::for_agent(agent, model, Some("low".into()))))
+    (agent, reg.settings.helper_spec(agent, d.model.clone()))
 }
 
 /// A derivation's own hash: what the owner approved.

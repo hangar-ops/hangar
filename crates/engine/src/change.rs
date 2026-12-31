@@ -682,7 +682,7 @@ impl<S: crate::Scope> Engine<S> {
         let reference = hangar_core::reference::section("Automations").unwrap_or_default();
         let reference = hangar_core::reference::cut_at_heading(&reference, 8 * 1024);
         let prompt = Self::change_prompt(sentence, added, files, evidence, reference);
-        let mut spec = reg.settings.complete(&ExecutorSpec::for_agent(agent, reg.settings.triage_model.clone(), Some("low".into())));
+        let mut spec = reg.settings.helper_spec(agent, None);
         if let ExecutorSpec::Claude { max_budget_usd, .. } = &mut spec {
             *max_budget_usd = Some(ASK_CAP_USD);
         }

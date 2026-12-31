@@ -88,6 +88,8 @@ fn contract_looser(id: &str, what: &str, old: &crate::contract::ContractSpec, ne
     };
     more("who it may go to", &old.to, &new.to);
     more("what it may target", &old.targets, &new.targets);
+    more("which pages a page action may create under", &old.parents, &new.parents);
+    more("which pages a page action may change", &old.pages, &new.pages);
     more("which automations may propose it", &old.only_for, &new.only_for);
     match (&old.links, &new.links) {
         (Some(o), Some(n)) => more("where links may point", o, n),

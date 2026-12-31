@@ -457,3 +457,20 @@ async fn a_pending_suggestion_asks_with_a_recommendation_quoting_the_store() {
     h.e.dismiss_suggestion(&v.suggestion.id).await.expect("dismissed");
     assert!(h.e.suggestion(&v.suggestion.id).await.expect("view").question.is_none());
 }
+
+/// AI-F02: no suggestion's accept writes while the automation is held; the preview still shows.
+#[tokio::test]
+async fn a_held_automation_is_not_changed_by_an_accepted_suggestion() {
+    let h = harness(&[("ci", CI)]);
+    let e = &h.e;
+    quiet(e, "ci").await;
+    assert_eq!(e.check_suggestions().await, 1);
+    let id = e.suggestions(Some("ci"), &[SuggestionStatus::Pending]).await.expect("list")[0].suggestion.id.clone();
+    let dry = e.apply_suggestion(&id, None, true).await.expect("dry run");
+    let tripped = save(e, run("ci", TriggerKind::Schedule, RunStatus::Succeeded, 1, true)).await;
+    e.store().trip("ci", &tripped.id).await.expect("held");
+    let err = e.apply_suggestion(&id, Some(&dry.hash), false).await.expect_err("held");
+    assert!(matches!(err, EngineError::Conflict(_)), "{err}");
+    assert_eq!(file(&h, "ci"), CI, "nothing was written");
+    e.apply_suggestion(&id, None, true).await.expect("a held automation's preview still shows");
+}
