@@ -1340,7 +1340,19 @@ mod foreground_tests {
         assert_eq!(serving.sweep_orphaned_runs().await, 0, "a registered foreground command's run is alive");
         assert_eq!(serving.store().get_run(&run.id).await.expect("run").status, RunStatus::Running);
         drop(working);
-        assert_eq!(serving.sweep_orphaned_runs().await, 1, "once the command is gone, its run is an orphan");
+        // A program another test starts at this moment can hold a copy of the lock file for a moment between its fork
+        // and its exec, so the gate may be refused once: a sweep that cannot take it finds nothing and is tried again.
+        let swept = async {
+            loop {
+                match serving.sweep_orphaned_runs().await {
+                    0 => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+                    n => return n,
+                }
+            }
+        };
+        let swept = tokio::time::timeout(std::time::Duration::from_secs(600), swept).await.expect("the sweep never ran");
+        assert_eq!(swept, 1, "once the command is gone, its run is an orphan");
+        assert_eq!(serving.store().get_run(&run.id).await.expect("run").status, RunStatus::Failed);
     }
 }
 
