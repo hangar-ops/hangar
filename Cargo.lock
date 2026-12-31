@@ -498,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "hangar"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "hangar-confine"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "chrono",
@@ -537,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "hangar-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "chrono",
  "cron",
@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "hangar-engine"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "chrono",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "hangar-server"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "axum",
@@ -607,7 +607,7 @@ dependencies = [
 
 [[package]]
 name = "hangar-store"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "chrono",
  "hangar-core",
