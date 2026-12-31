@@ -511,7 +511,7 @@ mod tests {
         for t in [
             "mcp__plugin_context7_context7__query-docs",
             "release-2024-q1-planning-notes-final",
-            "/Users/pawan/Documents/GitHub/Personal/Project2",
+            "/Users/alex/Documents/GitHub/Personal/Project2",
             "TOKEN=$(getPass1Word)",
             "password: required",
             "curl -u admin:${PASS} x",

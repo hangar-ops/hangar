@@ -497,8 +497,6 @@ impl Executor for ClaudeExecutor {
         let args = build_args(&req, &system_file);
         let env = {
             let mut env = req.env.clone();
-            // Hooks are denied below `.git`, so `git init` and `git clone` get a template without samples.
-            crate::gitguard::no_templates(&mut env, req.no_tools);
             if let Some(plan) = req.grants.reads.as_ref().filter(|_| !req.no_tools) {
                 plan.validate(&req.workdir, req.grants.dirs.iter().map(|(p, _)| p.clone())).map_err(ExecError::Spawn)?;
                 let tmp = prepare_tmp_dir(&req.workdir)

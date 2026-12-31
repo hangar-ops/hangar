@@ -9,8 +9,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-/// The bundle id the app has, and the one an existing bundle must have before it is replaced or removed.
-pub const BUNDLE_ID: &str = "io.github.pawansikawat.hangar";
+/// The bundle id the app has; an existing bundle must have it, or an earlier one, before it is replaced or removed.
+pub use hangar_engine::app::BUNDLE_ID;
+
+/// Whether an id is Hangar's app under its current or an earlier bundle id (`hangar_engine::app::LEGACY_BUNDLE_IDS`).
+use hangar_engine::app::is_app_bundle_id;
 /// The app's folder name.
 pub const APP_NAME: &str = "Hangar.app";
 /// The oldest macOS that has `SMAppService` (start at login).
@@ -207,13 +210,14 @@ fn plist_value(host: &dyn Host, plist: &Path, key: &str) -> Option<String> {
 /// The pid of the app running from `bundle`, by `lsappinfo` (only when its bundle path is this one: another copy of the app,
 /// or an app of the same id elsewhere, is not it).
 fn running_pid(host: &dyn Host, bundle: &Path) -> Option<i32> {
-    let args = ["info", "-only", "pid", "-only", "bundlepath", "-app", BUNDLE_ID].map(String::from);
-    let (pid, path) = host.run("lsappinfo", &args).ok().filter(|r| r.ok).and_then(|r| parse_lsappinfo(&r.stdout))?;
-    // Both must exist and be the same folder: "neither exists" is no match.
-    match (path.canonicalize(), bundle.canonicalize()) {
-        (Ok(a), Ok(b)) if a == b => Some(pid),
-        _ => None,
-    }
+    // Each bundle id the app has had, the first whose running copy is at this bundle: a copy under an earlier id, or
+    // another copy under the current one elsewhere, must not hide it.
+    std::iter::once(BUNDLE_ID).chain(hangar_engine::app::LEGACY_BUNDLE_IDS.iter().copied()).find_map(|id| {
+        let args = ["info", "-only", "pid", "-only", "bundlepath", "-app", id].map(String::from);
+        let (pid, path) = host.run("lsappinfo", &args).ok().filter(|r| r.ok).and_then(|r| parse_lsappinfo(&r.stdout))?;
+        // Both must exist and be the same folder: "neither exists" is no match.
+        matches!((path.canonicalize(), bundle.canonicalize()), (Ok(a), Ok(b)) if a == b).then_some(pid)
+    })
 }
 
 /// Quit the app at `bundle` if it is running (SIGTERM), then wait, polling for about three seconds, until it is gone, so a
@@ -310,7 +314,7 @@ fn sweep_leftovers(host: &dyn Host, o: &Options) {
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let Some(rest) = name.strip_prefix(&prefix) else { continue };
-        if bundle_id(host, &e.path()).as_deref() != Some(BUNDLE_ID) && !rest.starts_with(".old.") {
+        if !bundle_id(host, &e.path()).as_deref().is_some_and(is_app_bundle_id) && !rest.starts_with(".old.") {
             continue;
         }
         if rest.starts_with(".new.") {
@@ -364,7 +368,7 @@ pub fn run_status(host: &dyn Host, o: &Options, out: &mut dyn std::io::Write) ->
 /// `Ok` only when the folder at `target` says it is Hangar's app.
 fn ours(host: &dyn Host, target: &Path) -> Result<()> {
     match bundle_id(host, target) {
-        Some(id) if id == BUNDLE_ID => Ok(()),
+        Some(id) if is_app_bundle_id(&id) => Ok(()),
         other => bail!(
             "{} is another app (bundle id {}), not Hangar's: move it away or remove it first, nothing was changed",
             target.display(),
@@ -414,7 +418,7 @@ pub fn install(host: &dyn Host, o: &Options) -> Result<Option<Report>> {
     if o.out.is_none() && target.exists() {
         // Only ever replaced when it says it is Hangar's: a folder whose id cannot be read is not.
         match bundle_id(host, &target) {
-            Some(id) if id == BUNDLE_ID => {}
+            Some(id) if is_app_bundle_id(&id) => {}
             other => bail!(
                 "{} is another app (bundle id {}), not Hangar's: move it away or remove it first, nothing was changed",
                 target.display(),
@@ -438,7 +442,7 @@ pub fn install(host: &dyn Host, o: &Options) -> Result<Option<Report>> {
     if swapped.is_err() {
         let _ = std::fs::remove_dir_all(&stage);
         // The old app was quit for the swap and stays: start it again.
-        if quit && target.exists() && bundle_id(host, &target).as_deref() == Some(BUNDLE_ID) {
+        if quit && target.exists() && bundle_id(host, &target).as_deref().is_some_and(is_app_bundle_id) {
             host.run("open", &["-g".into(), target.display().to_string()]).ok();
         }
     }
@@ -470,7 +474,7 @@ pub fn remove(host: &dyn Host, o: &Options) -> Result<bool> {
     let problem: Option<String> = if existed {
         (|| -> Result<Option<String>> {
             match bundle_id(host, &target) {
-                Some(id) if id == BUNDLE_ID => {}
+                Some(id) if is_app_bundle_id(&id) => {}
                 other => bail!(
                     "{} is not Hangar's app (bundle id {}), so it was left alone",
                     target.display(),
@@ -507,7 +511,7 @@ pub fn installed_home(host: &dyn Host, o: &Options) -> Result<Option<PathBuf>> {
     }
     let plist = target.join("Contents/Info.plist");
     match plist_value(host, &plist, "CFBundleIdentifier") {
-        Some(id) if id == BUNDLE_ID => {}
+        Some(id) if is_app_bundle_id(&id) => {}
         Some(_) => return Ok(None), // another app's: install will say so
         None => bail!("cannot read {}: say which home to keep with --home, or run `hangar app remove` first", plist.display()),
     }
@@ -583,10 +587,10 @@ pub fn status(host: &dyn Host, o: &Options) -> Status {
     let id = plist_value(host, &plist, "CFBundleIdentifier");
     let text = |k: &str| plist_value(host, &plist, k);
     Status {
-        installed: id.as_deref() == Some(BUNDLE_ID),
+        installed: id.as_deref().is_some_and(is_app_bundle_id),
         version: text("CFBundleShortVersionString"),
         binary: text("HangarBinary"),
-        other_app: id.filter(|i| i != BUNDLE_ID),
+        other_app: id.filter(|i| !is_app_bundle_id(i)),
         last_used: hangar_engine::authority::app_session(&o.home).map(|s| s.last_used),
     }
 }
@@ -605,6 +609,8 @@ mod tests {
         installed: RefCell<Option<String>>,
         /// What `lsappinfo` says about a running app.
         running: RefCell<Option<String>>,
+        /// What `lsappinfo` says per bundle id, when it differs by id (else `running` answers every id).
+        running_by_id: RefCell<Vec<(String, String)>>,
         /// Whether the app is gone once it was sent SIGTERM (else it lingers).
         dies: bool,
         fail: Option<&'static str>,
@@ -618,6 +624,7 @@ mod tests {
                 swiftc: true,
                 installed: RefCell::new(None),
                 running: RefCell::new(None),
+                running_by_id: RefCell::new(vec![]),
                 dies: true,
                 fail: None,
                 log: RefCell::new(vec![]),
@@ -668,6 +675,12 @@ mod tests {
                     std::fs::copy(Path::new(&args[0]).join("Contents/Info.plist"), to.join("Contents/Info.plist")).expect("copy plist");
                     done(true, "")
                 }
+                ("lsappinfo", _) if !self.running_by_id.borrow().is_empty() => {
+                    match self.running_by_id.borrow().iter().find(|(id, _)| args.contains(id)) {
+                        Some((_, out)) => done(true, out),
+                        None => done(false, ""),
+                    }
+                }
                 ("lsappinfo", _) => match &*self.running.borrow() {
                     Some(out) => done(true, out),
                     None => done(false, ""),
@@ -714,7 +727,7 @@ mod tests {
         assert!(line.ends_with("-o /b/Hangar.app/Contents/MacOS/Hangar"), "{line}");
         assert_eq!(
             codesign_args(Path::new("/b/Hangar.app")).join(" "),
-            "--force --sign - --options runtime --identifier io.github.pawansikawat.hangar /b/Hangar.app"
+            "--force --sign - --options runtime --identifier io.github.hangar-ops.hangar /b/Hangar.app"
         );
         assert_eq!(verify_args(Path::new("/b/Hangar.app")).join(" "), "--verify --strict /b/Hangar.app");
         assert_eq!(
@@ -732,7 +745,7 @@ mod tests {
         let p = info_plist("1.2.3", Path::new("/opt/it's & <mine>/hangar"), Path::new("/Users/a \"b\"/Hangar"));
         assert!(p.contains("<key>HangarBinary</key>\n\t<string>/opt/it's &amp; &lt;mine&gt;/hangar</string>"), "{p}");
         assert!(p.contains("<string>/Users/a &quot;b&quot;/Hangar</string>") && p.contains("<string>1.2.3</string>"), "{p}");
-        assert!(p.contains("<string>io.github.pawansikawat.hangar</string>") && p.contains("<key>LSUIElement</key>\n\t<true/>"));
+        assert!(p.contains("<string>io.github.hangar-ops.hangar</string>") && p.contains("<key>LSUIElement</key>\n\t<true/>"));
         assert!(p.contains("<string>13.0</string>") && !p.contains('@'), "every placeholder is filled: {p}");
         // Nothing in the template lets another program talk to the app: no URL types, services, document types, scripting.
         for key in [
@@ -871,6 +884,42 @@ mod tests {
         *elsewhere.installed.borrow_mut() = Some(ids(BUNDLE_ID));
         install(&elsewhere, &o).expect("updates");
         assert!(!elsewhere.ran("kill"), "{:?}", elsewhere.log.borrow());
+    }
+
+    /// #108 RP-F02: an app installed under the bundle id of an earlier version is Hangar's: found, and replaced.
+    #[test]
+    fn an_app_under_an_earlier_bundle_id_is_ours_and_is_replaced() {
+        let t = tempfile::tempdir().expect("tempdir");
+        let o = opts(t.path());
+        let fake = Fake::new();
+        let r = install(&fake, &o).expect("installs").expect("a report");
+        let legacy = hangar_engine::app::LEGACY_BUNDLE_IDS[0];
+        assert_ne!(legacy, BUNDLE_ID);
+        *fake.installed.borrow_mut() = Some(ids(legacy));
+        let s = status(&fake, &o);
+        assert!(s.installed && s.other_app.is_none(), "found as ours");
+        let again = install(&fake, &o).expect("replaces it").expect("a report");
+        assert!(again.replaced && again.bundle == r.bundle);
+    }
+
+    /// #108 RP-F02 review: a copy under an earlier id at the target is found even when the current id names a copy
+    /// elsewhere.
+    #[test]
+    fn a_running_copy_under_an_earlier_id_at_the_target_is_found() {
+        let t = tempfile::tempdir().expect("tempdir");
+        let bundle = t.path().join("Hangar.app");
+        std::fs::create_dir_all(&bundle).expect("bundle");
+        let elsewhere = t.path().join("Elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+        let says = |pid: i32, at: &Path| format!("\"pid\"={pid}\n\"LSBundlePath\"=\"{}\"\n", at.display());
+        let f = Fake::new();
+        *f.running_by_id.borrow_mut() = vec![
+            (BUNDLE_ID.to_string(), says(77, &elsewhere)),
+            (hangar_engine::app::LEGACY_BUNDLE_IDS[0].to_string(), says(4242, &bundle)),
+        ];
+        assert_eq!(running_pid(&f, &bundle), Some(4242));
+        assert_eq!(running_pid(&f, &elsewhere), Some(77));
+        assert_eq!(running_pid(&f, &t.path().join("Nowhere.app")), None);
     }
 
     #[test]

@@ -85,9 +85,18 @@ pub fn within_real(inner: &Path, outer: &Path) -> bool {
 /// when `all` is set or when either path is under one of `mounts`.
 fn within_on(inner: &Path, outer: &Path, mounts: &[PathBuf], all: bool) -> bool {
     let fold = all || mounts.iter().any(|m| inner.starts_with(m) || outer.starts_with(m));
-    let text = |p: &Path| {
-        let t = p.to_string_lossy();
-        PathBuf::from(if fold { t.to_lowercase() } else { t.into_owned() })
+    // Compared as bytes, never as lossy text: on Linux two names that differ only in bytes that are not UTF-8 are two
+    // different folders. Letters are folded in every part: by Unicode in a valid UTF-8 one, by ASCII in the bytes of
+    // another (#108 PL-F02), so a case-insensitive mount with such names still matches a denial.
+    let text = |p: &Path| -> PathBuf {
+        use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+        p.components()
+            .map(|c| match c.as_os_str().to_str() {
+                Some(t) if fold => std::ffi::OsString::from(t.to_lowercase()),
+                None if fold => std::ffi::OsString::from_vec(c.as_os_str().as_bytes().to_ascii_lowercase()),
+                _ => c.as_os_str().to_os_string(),
+            })
+            .collect()
     };
     text(inner).starts_with(text(outer))
 }
@@ -196,6 +205,24 @@ not a mount line\n";
         assert!(!yes("/mnt/e/Users/sam", "/mnt/e/users"), "nor a drive that is not a case-insensitive mount");
         assert!(!yes("/Nowhere/Home/a", "/nowhere/home"), "outside every mount, case matters");
         assert!(within_on(Path::new("/Nowhere/Home/a"), Path::new("/nowhere/home"), &[], true), "and always on macOS");
+    }
+
+    /// #108 PL-F02: folders whose names differ only in bytes that are not UTF-8 are different folders, with or without
+    /// case folding; a valid part still folds beside one that is not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn names_that_are_not_utf8_are_compared_as_bytes() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let p = |b: &[u8]| Path::new(std::ffi::OsStr::from_bytes(b)).to_path_buf();
+        let (a, b) = (p(b"/srv/a\xff"), p(b"/srv/a\xfe"));
+        for all in [false, true] {
+            assert!(!within_on(&a, &b, &[], all) && !within_on(&b, &a, &[], all), "fold {all}");
+            assert!(within_on(&a, &a, &[], all));
+        }
+        assert!(within_on(&p(b"/SRV/a\xff/x"), &p(b"/srv/a\xff"), &[], true), "the valid part still folds");
+        assert!(!within_on(&p(b"/SRV/a\xff/x"), &p(b"/srv/a\xfe"), &[], true));
+        assert!(within_on(&p(b"/srv/A\xffB/x"), &p(b"/srv/a\xffb"), &[], true), "the ASCII letters of a non-UTF-8 name fold");
+        assert!(!within_on(&p(b"/srv/A\xffB/x"), &p(b"/srv/a\xffb"), &[], false), "and only where case folds");
     }
 
     #[test]

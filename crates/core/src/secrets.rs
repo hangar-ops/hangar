@@ -331,7 +331,19 @@ pub const CREDENTIAL_COMMANDS: &[&str] = &[
     "aws configure export-credentials",
     "gcloud auth print-access-token",
     "gcloud auth print-identity-token",
+    // Linux: the Secret Service (GNOME Keyring), KWallet, and the stores `pass` and Git's helpers read (#108 PL-F03).
+    "secret-tool",
+    "kwallet-query",
+    "kwalletcli",
+    "git-credential-libsecret",
+    "git-credential-manager",
+    "pass",
 ];
+
+/// The credential commands of Linux, which `docs/definitions.md` names next to the macOS ones.
+#[cfg(test)]
+const LINUX_CREDENTIAL_COMMANDS: &[&str] =
+    &["secret-tool", "kwallet-query", "kwalletcli", "git-credential-libsecret", "git-credential-manager", "pass"];
 
 /// Hangar's environment as text pairs. A variable whose name or value is not valid Unicode is
 /// left out: `std::env::vars` would panic on it, and nothing Hangar reads or passes on needs one.
@@ -1117,5 +1129,17 @@ mod tests {
         assert_eq!(tool_secret_names(Agent::Claude, &parent), ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
         assert_eq!(tool_secret_names(Agent::Codex, &parent), ["OPENAI_API_KEY", "OPENAI_CLIENT_SECRET", "OPENAI_DB_PASSWD"]);
         assert_eq!(tool_secret_names(Agent::Antigravity, &parent), ["GEMINI_APIKEY", "GEMINI_AUTH", "GEMINI_SERVICE_CREDENTIALS"]);
+    }
+
+    /// #108 PL-F03: the docs promise that the commands reading the keychain, GNOME Keyring or KWallet are refused: the
+    /// list holds the Linux ones, and the docs name each.
+    #[test]
+    fn the_docs_claim_about_credential_commands_matches_the_list() {
+        let docs = include_str!("../../../docs/definitions.md");
+        assert!(docs.contains("GNOME Keyring or KWallet on Linux"), "the claim moved: update this test");
+        for c in LINUX_CREDENTIAL_COMMANDS {
+            assert!(CREDENTIAL_COMMANDS.contains(c), "{c} is not refused");
+            assert!(docs.contains(&format!("`{c}`")), "docs/definitions.md does not name {c}");
+        }
     }
 }

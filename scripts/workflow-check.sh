@@ -3,6 +3,10 @@
 # moved), and no job that builds code holds `id-token` or `attestations`
 # (#40 Z1-F05, Z1-F06). `actionlint` runs too when it is installed.
 #
+# Every `actions/checkout` step sets `persist-credentials: false` itself, unless its job has a run step that runs
+# `git push` as a command (otherwise the token stays in `.git/config` for every later step, such as a build script
+# or a dependency's build step; #108 RP-F04). A comment, a `name:` or an `echo` that says "git push" is no push.
+#
 # Who may hold `id-token: write`:
 #   - the signing jobs `attest` and `attest-installer` (they build nothing);
 #   - the Pages job `deploy` in docs.yml only, which must have no `run:` step, no
@@ -28,8 +32,13 @@ for f in "$dir"/*.yml; do
     function grants(line) {
       return line ~ /^ +(id-token|attestations): *write/ || line ~ /permissions: *\{.*(id-token|attestations): *write/ || line ~ /^ +permissions: *write-all/
     }
+    function closestep() { if (instep && stepcheckout && !steppersist) nbad++; instep = 0 }
     function check(   i, ok) {
+      closestep()
       if (job == "") return
+      gitpush = 0
+      for (i = 1; i <= nrun; i++) if (runl[i] !~ /^ *#/ && runl[i] ~ /(^ *|[;&|(] *)git push( |$)/) gitpush = 1
+      if (nbad > 0 && !gitpush) { print f ": job " job " has an actions/checkout step without its own persist-credentials: false"; bad = 1 }
       allowed = (job == "attest:" || job == "attest-installer:")
       pages = (job == "deploy:" && f ~ /(^|\/)docs\.yml$/)
       if (sign && !allowed && !pages) { print f ": job " job " holds id-token/attestations but is not a signing job"; bad = 1 }
@@ -46,7 +55,9 @@ for f in "$dir"/*.yml; do
     top && /^permissions: *write-all/ { print f ": top-level permissions is write-all"; bad = 1 }
     top && /^permissions: *\{.*(id-token|attestations): *write/ { print f ": top-level permissions grant id-token/attestations to every job"; bad = 1 }
     top && /^ +(id-token|attestations): *write/ { print f ": top-level permissions grant id-token/attestations to every job"; bad = 1 }
-    /^  [a-z0-9_-]+:$/ { check(); job = $1; build = 0; sign = 0; hasrun = 0; checkout = 0; localuse = 0; otheruse = 0; nrun = 0; inrun = 0; top = 0 }
+    /^ +steps: *$/ { match($0, /^ */); stepind = RLENGTH + 2 }
+    stepind && match($0, /^ */) && RLENGTH == stepind && /^ *- / { closestep(); instep = 1; stepcheckout = 0; steppersist = 0 }
+    /^  [a-z0-9_-]+:$/ { check(); job = $1; build = 0; sign = 0; hasrun = 0; checkout = 0; nbad = 0; instep = 0; stepcheckout = 0; steppersist = 0; localuse = 0; otheruse = 0; nrun = 0; inrun = 0; top = 0 }
     # The lines of a run step: its one-line command, or the lines of its block scalar.
     inrun && match($0, /^ */) && (RLENGTH > runindent || $0 ~ /^ *$/) { runl[++nrun] = $0; next }
     { inrun = 0 }
@@ -59,7 +70,8 @@ for f in "$dir"/*.yml; do
     }
     /(^|[^a-zA-Z0-9_.\/-])(cargo|rustup|rustc|npm|npx|pnpm|yarn|node|sh|bash|docker|make|pip|pip3|python|python3|go|gradle|mvn|java|ruby|perl|git|curl|wget) [a-z-]/ { build = 1 }
     /(^|[^a-zA-Z0-9_])\.\.?\/[A-Za-z0-9_.-]+ *( |$)/ && !/uses:/ { build = 1 }
-    /uses: *actions\/checkout/ { checkout = 1 }
+    /uses: *actions\/checkout/ { checkout = 1; stepcheckout = 1 }
+    instep && /^ *persist-credentials: *false *(#.*)?$/ { steppersist = 1 }
     /uses: *\.\// { localuse = 1 }
     /^ +(- )?uses: / && !/uses: *\.\// && !/uses: *actions\/(checkout|download-artifact|upload-artifact|attest-build-provenance|deploy-pages|upload-pages-artifact)@/ { otheruse = 1 }
     grants($0) { sign = 1 }

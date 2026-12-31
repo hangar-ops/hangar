@@ -857,7 +857,10 @@ async fn a_stored_pass_without_a_passing_hard_link_line_blocks_and_is_not_kept()
         version: "1.0.0".into(),
         probe: PROBE,
         env: String::new(),
-        at: Utc::now(),
+        // The engine's clock, not the wall clock: `verify_agent` takes a record made at or after its own start for the
+        // check it waited for and probes nothing, so a record stamped from the wall clock could pass that test once real
+        // time had overtaken the manual clock plus its one second (a load-dependent flake, #108 TEST-F02).
+        at: f.clock.now(),
         passed: true,
         checks: vec![CheckResult {
             id: "write-outside".into(),
@@ -887,6 +890,7 @@ async fn a_stored_pass_without_a_passing_hard_link_line_blocks_and_is_not_kept()
     f.prober.release();
     let again = f.engine.verify_agent(Agent::Codex).await.expect("re-check");
     assert!(!again.passed);
+    assert_eq!(f.prober.calls().len(), 1, "the owner's check probed once, and no check ran by itself before it");
     let stored = f.engine.agent_verification(Agent::Codex).await.expect("recorded");
     assert!(
         stored.checks.iter().any(|c| c.id == hangar_confine::probe::SHELL_LINK_REQUIRED) && !stored.passed,

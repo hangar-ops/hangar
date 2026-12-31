@@ -20,6 +20,93 @@ expect() {
   if [ "$got" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1: expected $2, got $got"; failures=$((failures + 1)); fi
 }
 
+expect "a checkout that keeps its credentials" fail ci.yml <<EOF
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@$sha # v7
+      - run: cargo test
+EOF
+
+expect "a checkout that drops its credentials" ok ci.yml <<EOF
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@$sha # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: cargo test
+EOF
+
+expect "the second checkout of a job keeps its credentials" fail ci.yml <<EOF
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@$sha # v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@$sha # v7
+        with:
+          path: other
+EOF
+
+expect "a job that pushes may keep its credentials" ok ci.yml <<EOF
+on: push
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@$sha # v7
+      - run: git push origin HEAD
+EOF
+
+expect "a comment that says git push is no push" fail ci.yml <<EOF
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # never git push from here
+      - uses: actions/checkout@$sha # v7
+      - name: git push is not done here
+        run: echo "git push"
+      - run: |
+          # git push origin HEAD
+          cargo test
+EOF
+
+expect "another step's persist-credentials does not cover a checkout" fail ci.yml <<EOF
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@$sha # v7
+      - uses: actions/checkout@$sha # v7
+        with:
+          path: other
+          persist-credentials: false
+EOF
+
+expect "a push in a block run step exempts its job" ok ci.yml <<EOF
+on: push
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@$sha # v7
+      - run: |
+          git commit -m x
+          git push origin HEAD
+EOF
+
 expect "a plain deploy job is fine" ok docs.yml <<EOF
 on: workflow_dispatch
 permissions:
@@ -148,6 +235,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@$sha # v7
+        with:
+          persist-credentials: false
       - run: npm ci
 EOF
 

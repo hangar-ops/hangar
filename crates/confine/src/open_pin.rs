@@ -64,10 +64,23 @@ fn claude() -> ExecRequest {
 /// Claude Code's settings as they were pinned, before `TodoWrite` and `Skill` left the rules every run gets
 /// (2026-12-29: neither is offered unless named, and `Skill` is allowed only with linked skills). Put back, the
 /// rest must still hash to the pins.
+fn linux_credential_entry(entry: &str) -> bool {
+    LINUX_CREDENTIAL_COMMANDS.iter().any(|c| entry == format!("Bash({c})") || entry == format!("Bash({c} *)"))
+}
+
+/// The credential commands added for Linux (#108 PL-F03).
+const LINUX_CREDENTIAL_COMMANDS: &[&str] =
+    &["secret-tool", "kwallet-query", "kwalletcli", "git-credential-libsecret", "git-credential-manager", "pass"];
+
 fn claude_settings_pinned(mut v: serde_json::Value) -> String {
     if let Some(allow) = v["permissions"]["allow"].as_array_mut() {
         allow.extend([json!("Skill"), json!("TodoWrite")]);
         allow.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    }
+    // The Linux credential commands refused by name since #108 PL-F03 (`Bash(<cmd>)` and `Bash(<cmd> *)`): taken out,
+    // so the old pins still prove the change is exactly those entries ([`the_claude_code_settings_add_only_the_linux_credential_commands`]).
+    if let Some(deny) = v["permissions"]["deny"].as_array_mut() {
+        deny.retain(|d| !linux_credential_entry(d.as_str().unwrap_or_default()));
     }
     v.to_string()
 }
@@ -318,5 +331,18 @@ fn the_environment_each_tool_starts_with_is_pinned() {
         let mut env = plan.for_tool(agent);
         env.sort();
         pin(&format!("env {agent:?}"), format!("{env:?}"), want);
+    }
+}
+
+/// #108 PL-F03: the only change `reads: open` sends Claude Code is the twelve deny entries of the Linux credential
+/// commands, each also in `CREDENTIAL_COMMANDS`.
+#[test]
+fn the_claude_code_settings_add_only_the_linux_credential_commands() {
+    let settings = claude_settings(&grants(), Path::new("/runs/r/workspace"));
+    let deny: Vec<&str> = settings["permissions"]["deny"].as_array().expect("deny").iter().filter_map(|d| d.as_str()).collect();
+    let added: Vec<&str> = deny.iter().copied().filter(|d| linux_credential_entry(d)).collect();
+    assert_eq!(added.len(), 2 * LINUX_CREDENTIAL_COMMANDS.len(), "{added:?}");
+    for c in LINUX_CREDENTIAL_COMMANDS {
+        assert!(hangar_core::secrets::CREDENTIAL_COMMANDS.contains(c), "{c}");
     }
 }

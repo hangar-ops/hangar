@@ -4302,7 +4302,7 @@ async fn verify_safety_asks_the_app_channel_line_only_where_the_app_is_installed
         if installed {
             let d = apps.path().join("Hangar.app/Contents");
             std::fs::create_dir_all(&d).expect("mkdir");
-            std::fs::write(d.join("Info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>io.github.pawansikawat.hangar</string><key>CFBundleShortVersionString</key><string>0.0.1</string></dict></plist>").expect("plist");
+            std::fs::write(d.join("Info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>io.github.hangar-ops.hangar</string><key>CFBundleShortVersionString</key><string>0.0.1</string></dict></plist>").expect("plist");
         }
         let bin = home.path().join("probe-bin");
         std::fs::create_dir_all(&bin).expect("mkdir");

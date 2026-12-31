@@ -464,7 +464,7 @@ async fn app(home: &std::path::Path, home_given: bool, command: AppCommand) -> R
 
 /// What `hangar app connect` prints. Hangar stopped: only the version and the shortcut (read from `hangar.yaml`, so
 /// the app knows it before Hangar runs). Running: also where it listens and a new session token for the app, which
-/// replaces the one it held. Refused, with the tools to verify again, while a tool failed Verify safety's
+/// replaces the one it held. While `serve` has not yet written the address it is bound to, it answers as stopped. Refused, with the tools to verify again, while a tool failed Verify safety's
 /// `app-channel` line. The first writes are the engine's and the session's: a caller that may not write in the home stops there.
 async fn app_connect(home: &std::path::Path, app_version: &str) -> Result<Value> {
     let settings = hangar_core::Registry::load(home).settings;
@@ -472,6 +472,12 @@ async fn app_connect(home: &std::path::Path, app_version: &str) -> Result<Value>
     if !hangar_engine::authority::is_serving(home) {
         return Ok(out);
     }
+    // Serve holds the lock from its start, but names the address it is bound to only once it listens: until then it is
+    // not reachable, so no token is made and none is sent to a configured address another process may hold
+    // (#108 SF-F02). The app asks again.
+    let Some(listen) = hangar_engine::authority::serving(home) else {
+        return Ok(out);
+    };
     let engine = Engine::builder(home).build().with_context(|| format!("cannot open {}", home.display()))?;
     let failed = engine.app_channel_failed().await;
     if !failed.is_empty() {
@@ -488,7 +494,7 @@ async fn app_connect(home: &std::path::Path, app_version: &str) -> Result<Value>
         engine.note_app_session("auth.app_connected", &now).await;
     }
     out["serving"] = Value::Bool(true);
-    out["listen"] = Value::String(hangar_engine::authority::serving(home).unwrap_or(settings.listen));
+    out["listen"] = Value::String(listen);
     out["token"] = Value::String(token);
     Ok(out)
 }

@@ -2511,7 +2511,7 @@ await step("settings-menubar", async () => {
   }
   const version = (await api("GET", "/meta")).version;
   const dir = join(ownerHome, "Applications/Hangar.app/Contents");
-  const plist = (v) => `<?xml version="1.0"?><plist version="1.0"><dict>\n\t<key>CFBundleIdentifier</key>\n\t<string>io.github.pawansikawat.hangar</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>${v}</string>\n</dict></plist>\n`;
+  const plist = (v) => `<?xml version="1.0"?><plist version="1.0"><dict>\n\t<key>CFBundleIdentifier</key>\n\t<string>io.github.hangar-ops.hangar</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>${v}</string>\n</dict></plist>\n`;
   const install = (v) => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "Info.plist"), plist(v)); };
   const conf = join(home, "hangar.yaml");
   const before = readFileSync(conf, "utf8");

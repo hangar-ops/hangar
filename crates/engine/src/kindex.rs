@@ -90,6 +90,35 @@ struct Found {
     stat: DocStat,
 }
 
+/// Why a name is skipped when it is not valid UTF-8. Such an entry is never a document key, so it is left out of the
+/// tombstone pass's skipped keys: a valid file whose name looks like its shown form must not be evicted for it.
+const NOT_UTF8: &str = "a name that is not valid UTF-8";
+
+/// The skipped entries whose old document goes: those unindexable by policy. Neither a read that failed by chance
+/// ([`TRANSIENT`]) nor a name that is not valid UTF-8 counts (its shown key is not a document's, #108 PL-F01).
+fn evicting_keys(skipped: &[(String, String)]) -> HashSet<&str> {
+    skipped.iter().filter(|(_, why)| !TRANSIENT.contains(&why.as_str()) && why != NOT_UTF8).map(|(k, _)| k.as_str()).collect()
+}
+
+/// A file name for display with each byte that is not valid UTF-8 written as `\xNN`.
+fn escaped_name(name: &std::ffi::OsStr) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut out = String::new();
+    for chunk in name.as_bytes().utf8_chunks() {
+        out.push_str(chunk.valid());
+        for b in chunk.invalid() {
+            out.push_str(&format!("\\x{b:02x}"));
+        }
+    }
+    out
+}
+
+/// Take a document key for the walk's file: `false` when another file already holds it (two files must never share
+/// one document, whatever made their keys equal).
+fn claim_key(keys: &mut HashSet<String>, key: &str) -> bool {
+    keys.insert(key.to_string())
+}
+
 /// Walk every path source of a pack without following a symlink. `Err` when
 /// a root is missing or unreadable (nothing is then tombstoned).
 fn walk(k: &Knowledge, denied: &[PathBuf], skipped: &mut Vec<(String, String)>) -> std::result::Result<Vec<Found>, String> {
@@ -98,6 +127,7 @@ fn walk(k: &Knowledge, denied: &[PathBuf], skipped: &mut Vec<(String, String)>) 
     // and a symlink is never followed), so each entry costs no filesystem call.
     let denied: Vec<PathBuf> = denied.iter().map(|d| real(d)).collect();
     let mut found = Vec::new();
+    let mut keys = HashSet::new();
     let mut text = 0u64;
     for (i, s) in k.spec.sources.iter().enumerate() {
         let Some(p) = s.path() else { continue };
@@ -109,7 +139,14 @@ fn walk(k: &Knowledge, denied: &[PathBuf], skipped: &mut Vec<(String, String)>) 
             let mut entries: Vec<_> = rd.filter_map(std::result::Result::ok).collect();
             entries.sort_by_key(std::fs::DirEntry::file_name);
             for e in entries {
-                let name = e.file_name().to_string_lossy().into_owned();
+                // A name that is not valid UTF-8 has no faithful key: two such names could differ only in the bytes
+                // a lossy copy replaces and so share one document (#108 PL-F01).
+                let Ok(name) = e.file_name().into_string() else {
+                    let shown = escaped_name(&e.file_name());
+                    let rel_path = if rel.is_empty() { shown } else { format!("{rel}/{shown}") };
+                    skipped.push((format!("{i}/{rel_path}"), NOT_UTF8.to_string()));
+                    continue;
+                };
                 let rel_path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
                 let key = format!("{i}/{rel_path}");
                 let path = e.path();
@@ -148,6 +185,10 @@ fn walk(k: &Knowledge, denied: &[PathBuf], skipped: &mut Vec<(String, String)>) 
                 }
                 if text + meta.len() > MAX_TEXT {
                     skip("past the pack's 64 MB of text");
+                    continue;
+                }
+                if !claim_key(&mut keys, &key) {
+                    skip("another file has the same document key");
                     continue;
                 }
                 text += meta.len();
@@ -355,8 +396,7 @@ fn index_blocking(
     // A read that failed by chance (a save replacing the file between walk and
     // read) keeps the document it had; only what is unindexable by policy
     // removes it (#40 KNOW-F03).
-    let skipped_keys: HashSet<&str> =
-        skipped.iter().filter(|(_, why)| !TRANSIENT.contains(&why.as_str())).map(|(k, _)| k.as_str()).collect();
+    let skipped_keys = evicting_keys(&skipped);
     let mut gone = Vec::new();
     for (key, d) in &old {
         if keep.iter().any(|p| key.starts_with(p.as_str())) {
@@ -1801,5 +1841,79 @@ mod tests {
         }));
         assert!(panicked.is_err());
         assert!(Busy::claim(&set, "web").is_ok(), "the claim ended with the panic");
+    }
+
+    /// #108 PL-F01: a second file for a key already taken is never walked into the same document.
+    #[test]
+    fn a_name_that_is_not_utf8_is_shown_with_its_bytes_escaped() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let show = |b: &[u8]| escaped_name(std::ffi::OsStr::from_bytes(b));
+        assert_eq!(show(b"a\xff.md"), "a\\xff.md");
+        assert_eq!(show(b"a\xfe.md"), "a\\xfe.md");
+        assert_eq!(show("ok\u{fffd}.md".as_bytes()), "ok\u{fffd}.md");
+        assert_ne!(show(b"a\xff.md"), show("a\u{fffd}.md".as_bytes()), "the lossy look-alike is another name");
+    }
+
+    /// #108 PL-F01 review: a skipped non-UTF-8 name must not evict a valid document whose key looks like it.
+    #[test]
+    fn a_skipped_non_utf8_name_evicts_nothing() {
+        let skipped = vec![
+            ("0/a\\xff.md".to_string(), NOT_UTF8.to_string()),
+            ("0/a\u{fffd}.md".to_string(), NOT_UTF8.to_string()),
+            ("0/big.md".to_string(), "over the size limit".to_string()),
+            ("0/busy.md".to_string(), TRANSIENT[0].to_string()),
+        ];
+        assert_eq!(evicting_keys(&skipped), HashSet::from(["0/big.md"]));
+    }
+
+    #[test]
+    fn a_document_key_is_claimed_once() {
+        let mut keys = HashSet::new();
+        assert!(claim_key(&mut keys, "0/a.md"));
+        assert!(!claim_key(&mut keys, "0/a.md"));
+        assert!(claim_key(&mut keys, "0/b.md"));
+    }
+
+    /// #108 PL-F01: two names that differ only in bytes that are not UTF-8 (a lossy copy made them one key) are both
+    /// skipped with a reason, and the plain file beside them is still indexed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn names_that_are_not_utf8_are_skipped_not_merged() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let d = tempfile::tempdir().expect("dir");
+        let docs = d.path().join("docs");
+        std::fs::create_dir(&docs).expect("docs");
+        for bad in [&b"a\xff.md"[..], &b"a\xfe.md"[..]] {
+            std::fs::write(docs.join(std::ffi::OsStr::from_bytes(bad)), "x").expect("bad");
+        }
+        std::fs::write(docs.join("ok.md"), "fine").expect("ok");
+        let spec =
+            hangar_core::yaml::from_str(&format!("name: K\nsources: [{{ type: dir, path: '{}' }}]\n", docs.display())).expect("spec");
+        let k = Knowledge { id: "k".into(), dir: d.path().into(), spec };
+        let mut skipped = Vec::new();
+        let found = walk(&k, &[], &mut skipped).expect("walk");
+        assert_eq!(found.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["0/ok.md"]);
+        assert_eq!(skipped.len(), 2, "{skipped:?}");
+        assert!(skipped.iter().all(|(_, why)| why.contains("not valid UTF-8")), "{skipped:?}");
+        assert!(evicting_keys(&skipped).is_empty(), "{skipped:?}");
+    }
+
+    /// #108 PL-F01 review: a valid `a<U+FFFD>.md` beside `a\xff.md` is indexed and kept, not evicted by the skipped one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_valid_name_that_looks_like_a_skipped_one_is_still_a_document() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let d = tempfile::tempdir().expect("dir");
+        let docs = d.path().join("docs");
+        std::fs::create_dir(&docs).expect("docs");
+        std::fs::write(docs.join(std::ffi::OsStr::from_bytes(b"a\xff.md")), "x").expect("bad");
+        std::fs::write(docs.join("a\u{fffd}.md"), "fine").expect("valid");
+        let spec =
+            hangar_core::yaml::from_str(&format!("name: K\nsources: [{{ type: dir, path: '{}' }}]\n", docs.display())).expect("spec");
+        let k = Knowledge { id: "k".into(), dir: d.path().into(), spec };
+        let mut skipped = Vec::new();
+        let found = walk(&k, &[], &mut skipped).expect("walk");
+        assert_eq!(found.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["0/a\u{fffd}.md"]);
+        assert!(!evicting_keys(&skipped).contains("0/a\u{fffd}.md"), "{skipped:?}");
     }
 }

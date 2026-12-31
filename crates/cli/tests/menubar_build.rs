@@ -36,7 +36,7 @@ fn the_app_builds_signs_and_verifies_into_a_scratch_folder_and_nothing_else_is_t
     assert!(lint.status.success(), "{}", String::from_utf8_lossy(&lint.stderr));
     let shown = Command::new("codesign").args(["-dv", "--verbose=2"]).arg(&app).output().expect("codesign -dv");
     let shown = String::from_utf8_lossy(&shown.stderr).into_owned();
-    assert!(shown.contains("Identifier=io.github.pawansikawat.hangar") && shown.contains("runtime"), "{shown}");
+    assert!(shown.contains("Identifier=io.github.hangar-ops.hangar") && shown.contains("runtime"), "{shown}");
     let plist = std::fs::read_to_string(app.join("Contents/Info.plist")).expect("plist");
     assert!(
         plist.contains(&home.display().to_string()) && plist.contains(&std::fs::canonicalize(BIN).expect("binary").display().to_string()),

@@ -39,6 +39,20 @@ fn connect_says_hangar_is_stopped_without_a_session_and_with_the_shortcut() {
     assert!(!nowhere.exists(), "asking makes nothing");
 }
 
+/// #108 SF-F02: `serve` holds the lock before it listens; until it has written the address it is bound to, nothing is
+/// minted and no configured address is named.
+#[test]
+fn connect_mints_nothing_while_serve_has_not_yet_written_its_address() {
+    let (_t, home) = home();
+    let _serving = hangar_engine::authority::lock_home(&home).expect("lock");
+    let v = json(&connect(&home, &[]));
+    assert_eq!(v["serving"], false, "{v}");
+    assert!(v.get("token").is_none() && v.get("listen").is_none(), "{v}");
+    assert!(hangar_engine::authority::sessions(&home).is_empty() && hangar_engine::authority::app_session(&home).is_none());
+    hangar_engine::authority::started(&home, "127.0.0.1:7990").expect("started");
+    assert_eq!(json(&connect(&home, &[]))["serving"], true, "and once it listens, the app is connected");
+}
+
 #[test]
 fn connect_mints_one_session_for_the_app_and_prints_it_only_on_stdout() {
     let (_t, home) = home();

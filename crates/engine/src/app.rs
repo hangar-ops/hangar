@@ -13,6 +13,17 @@ use serde_json::json;
 use crate::overview::AwayBrief;
 use crate::{Engine, EngineError, Result};
 
+/// The menu bar app's bundle id.
+pub const BUNDLE_ID: &str = "io.github.hangar-ops.hangar";
+/// Bundle ids earlier versions gave the app: an install under one is still Hangar's app, found and replaced by
+/// `hangar app install` (and so reported outdated), never taken for another app (#108 RP-F02).
+pub const LEGACY_BUNDLE_IDS: &[&str] = &["io.github.pawansikawat.hangar"];
+
+/// Whether `id` is Hangar's menu bar app, under its current or an earlier id.
+pub fn is_app_bundle_id(id: &str) -> bool {
+    id == BUNDLE_ID || LEGACY_BUNDLE_IDS.contains(&id)
+}
+
 /// What `GET /api/app/status` answers: only counts and switches, never text of an item or a draft.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AppStatus {
@@ -174,10 +185,11 @@ impl<S: crate::Scope> Engine<S> {
         let Some(dir) = &self.inner.applications else { return v };
         let Some(xml) = read_plist(&dir.join("Hangar.app/Contents/Info.plist")) else { return v };
         match plist_string(&xml, "CFBundleIdentifier") {
-            Some(id) if id == "io.github.pawansikawat.hangar" => {
+            Some(id) if is_app_bundle_id(&id) => {
                 v.installed = true;
                 v.version = plist_string(&xml, "CFBundleShortVersionString");
-                v.outdated = v.version.as_deref() != Some(v.hangar_version);
+                // An app under an earlier id is replaced by an install whatever its version.
+                v.outdated = id != BUNDLE_ID || v.version.as_deref() != Some(v.hangar_version);
             }
             other => v.other_app = Some(other.unwrap_or_else(|| "unknown".into())),
         }

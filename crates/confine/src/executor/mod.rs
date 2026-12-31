@@ -87,8 +87,11 @@ pub fn uses_outside_servers(req: &ExecRequest) -> bool {
 pub fn call_env(
     agent: hangar_core::enums::Agent,
     req: &ExecRequest,
-    env: BTreeMap<String, String>,
+    mut env: BTreeMap<String, String>,
 ) -> (Vec<(String, String)>, BTreeMap<String, String>) {
+    // Hooks are denied below `.git`, so a tool's `git init` and `git clone` get a template without samples: the same
+    // for every tool, a call with no tools excepted (`gitguard::no_templates`).
+    crate::gitguard::no_templates(&mut env, req.no_tools);
     apply_tool_env(tool_env(agent), req.grants.env.for_tool(agent), env, uses_outside_servers(req))
 }
 
@@ -889,6 +892,23 @@ mod tool_env_tests {
         assert_eq!(env.get("DEFAULT").map(String::as_str), Some("mine"));
         let (_, none) = apply_tool_env(&ToolEnv::NONE, pairs(&[("PATH", "/bin")]), BTreeMap::new(), false);
         assert!(none.is_empty());
+    }
+
+    /// PA-F02: the empty git template is one shared setting, so every tool gets it (Antigravity had none), a call
+    /// with no tools gets none, and the run's own value wins.
+    #[test]
+    fn every_tool_gets_the_empty_git_template_on_a_call_with_tools_only() {
+        use hangar_core::enums::Agent;
+        for agent in [Agent::Claude, Agent::Codex, Agent::Antigravity] {
+            let mut r = request();
+            let (_, env) = call_env(agent, &r, BTreeMap::new());
+            assert_eq!(env.get("GIT_TEMPLATE_DIR").map(String::as_str), Some("/var/empty"), "{agent:?}");
+            let (_, env) = call_env(agent, &r, BTreeMap::from([("GIT_TEMPLATE_DIR".to_string(), "/mine".to_string())]));
+            assert_eq!(env.get("GIT_TEMPLATE_DIR").map(String::as_str), Some("/mine"), "{agent:?}");
+            r.no_tools = true;
+            let (_, env) = call_env(agent, &r, BTreeMap::new());
+            assert!(!env.contains_key("GIT_TEMPLATE_DIR"), "{agent:?}");
+        }
     }
 
     #[test]

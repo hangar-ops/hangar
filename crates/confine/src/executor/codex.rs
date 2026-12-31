@@ -309,10 +309,9 @@ pub fn build_args(req: &ExecRequest, schema_file: &Path, last_file: &Path) -> Ve
     // (Codex's own key included), plus the run's own variables.
     c("shell_environment_policy.inherit=\"core\"".into());
     c("shell_environment_policy.ignore_default_excludes=false".into());
-    // With hooks denied below `.git`, `git init` and `git clone` fail copying the hook samples of git's default
-    // template (checked 2026-12-25): they get an empty one (`gitguard::NO_TEMPLATES`).
-    let mut env = req.env.clone();
-    crate::gitguard::no_templates(&mut env, req.no_tools);
+    // The run's own variables with what Hangar sets for every tool (`call_env`), among it the git template folder
+    // without hook samples (checked 2026-12-25: with hooks denied, `git init` and `git clone` fail copying them).
+    let (_, env) = super::call_env(hangar_core::enums::Agent::Codex, req, req.env.clone());
     if !env.is_empty() {
         let set: Vec<String> = env.iter().map(|(k, v)| format!("{} = {}", toml_str(k), toml_str(v))).collect();
         c(format!("shell_environment_policy.set={{ {} }}", set.join(", ")));

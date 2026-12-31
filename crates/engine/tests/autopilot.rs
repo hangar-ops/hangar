@@ -2029,7 +2029,7 @@ async fn the_menu_bar_app_is_read_from_its_plist_and_has_a_health_row_only_when_
     assert!(v.supported && !v.installed && v.version.is_none() && v.hotkey == "ctrl+option+h" && v.hotkey_problem.is_none());
     assert!(row(&e).await.is_none(), "no row for an app that is not there");
     // Installed, this version, never connected; then connected (the app asked for its numbers).
-    put(&plist("io.github.pawansikawat.hangar", env!("CARGO_PKG_VERSION")));
+    put(&plist("io.github.hangar-ops.hangar", env!("CARGO_PKG_VERSION")));
     let v = e.menubar_view();
     assert!(v.installed && !v.outdated && v.last_seen.is_none());
     let r = row(&e).await.expect("a row");
@@ -2040,11 +2040,15 @@ async fn the_menu_bar_app_is_read_from_its_plist_and_has_a_health_row_only_when_
     assert!(e.menubar_view().last_seen.is_some());
     assert!(row(&e).await.expect("a row").detail.contains("connected 20"));
     // Older: a warning with the fix.
-    put(&plist("io.github.pawansikawat.hangar", "0.0.1"));
+    put(&plist("io.github.hangar-ops.hangar", "0.0.1"));
     let v = e.menubar_view();
     assert!(v.installed && v.outdated);
     let r = row(&e).await.expect("a row");
     assert!(r.status == CheckStatus::Warn && r.detail.contains("0.0.1") && r.remedy.as_deref() == Some("hangar app install"), "{r:?}");
+    // An install under an earlier bundle id is ours, and always outdated: `hangar app install` replaces it.
+    put(&plist(hangar_engine::app::LEGACY_BUNDLE_IDS[0], env!("CARGO_PKG_VERSION")));
+    let v = e.menubar_view();
+    assert!(v.installed && v.outdated && v.other_app.is_none());
     // Another app under the name: never ours, no row, named.
     put(&plist("com.example.other", "1"));
     let v = e.menubar_view();
@@ -2119,7 +2123,7 @@ async fn a_verification_without_the_app_line_names_it_only_where_the_app_is_inst
     // Not installed (no plist): nothing new is asked of the tool.
     assert!(!h.e.unchecked_for(Agent::Claude, &verified(vec![])).iter().any(|l| l == label));
     assert!(!with_app.unchecked_for(Agent::Claude, &verified(vec![])).iter().any(|l| l == label), "no app there yet");
-    std::fs::write(d.join("Info.plist"), plist("io.github.pawansikawat.hangar")).expect("plist");
+    std::fs::write(d.join("Info.plist"), plist("io.github.hangar-ops.hangar")).expect("plist");
     assert!(with_app.unchecked_for(Agent::Claude, &verified(vec![])).iter().any(|l| l == label), "installed: the line was not run");
     assert!(
         with_app.unchecked_for(Agent::Claude, &verified(vec![check("app-channel", CheckStatus::Pass)])).iter().all(|l| l != label),
@@ -2164,7 +2168,7 @@ async fn a_binary_plist_reads_as_installed() {
     let apps = tempfile::tempdir().expect("apps");
     let d = apps.path().join("Hangar.app/Contents");
     std::fs::create_dir_all(&d).expect("mkdir");
-    std::fs::write(d.join("Info.plist"), "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>io.github.pawansikawat.hangar</string><key>CFBundleShortVersionString</key><string>0.0.1</string></dict></plist>").expect("plist");
+    std::fs::write(d.join("Info.plist"), "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>io.github.hangar-ops.hangar</string><key>CFBundleShortVersionString</key><string>0.0.1</string></dict></plist>").expect("plist");
     assert!(
         std::process::Command::new("/usr/bin/plutil")
             .args(["-convert", "binary1"])
