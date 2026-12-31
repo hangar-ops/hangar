@@ -381,12 +381,20 @@ impl Engine {
             files: bundle
                 .labelled()
                 .into_iter()
-                .map(|(label, text)| FileText {
-                    label,
-                    bytes: text.len(),
-                    lines: text.lines().count(),
-                    hash: hash_hex(&[text]).chars().take(16).collect(),
-                    text: text.to_string(),
+                .map(|(label, text)| {
+                    // Shown as it will be written: a decision table's rows arrive without their `from` ids.
+                    let text = if label == "automation/automation.yaml" {
+                        hangar_core::decision_table::without_from(text).unwrap_or_else(|_| text.to_string())
+                    } else {
+                        text.to_string()
+                    };
+                    FileText {
+                        bytes: text.len(),
+                        lines: text.lines().count(),
+                        hash: hash_hex(&[&text]).chars().take(16).collect(),
+                        text,
+                        label,
+                    }
                 })
                 .collect(),
             checks,

@@ -523,7 +523,7 @@ impl<'a> Prepared<'a> {
         let mut taken_packs: BTreeSet<String> = home.knowledge.keys().chain(bundle.knowledge.keys()).cloned().collect();
         let mut taken_actions: BTreeSet<String> = bundle.actions.keys().cloned().collect();
         let home_actions: ActionsFile = match &home.actions {
-            Some(t) => crate::yaml::from_str_guarded::<Option<ActionsFile>>(t)
+            Some(t) => crate::yaml::from_str_owner::<Option<ActionsFile>>(t)
                 .map_err(|e| Refusal { kind: "home", message: format!("This home's actions.yaml does not load ({e}); fix it first.") })?
                 .unwrap_or_default(),
             None => ActionsFile::new(),
@@ -649,7 +649,7 @@ impl<'a> Prepared<'a> {
                     packs.insert(kid.clone(), spec.clone());
                     push(kid.clone(), Fate::New);
                 }
-                Some(h) if h.as_deref().and_then(|t| crate::yaml::from_str_guarded::<KnowledgeSpec>(t).ok()).as_ref() == Some(spec) => {
+                Some(h) if h.as_deref().and_then(|t| crate::yaml::from_str_owner::<KnowledgeSpec>(t).ok()).as_ref() == Some(spec) => {
                     push(kid.clone(), Fate::Same);
                 }
                 Some(h) => {
@@ -1021,7 +1021,7 @@ impl Prepared<'_> {
             .home
             .actions
             .as_deref()
-            .and_then(|t| crate::yaml::from_str_guarded::<Option<ActionsFile>>(t).ok().flatten())
+            .and_then(|t| crate::yaml::from_str_owner::<Option<ActionsFile>>(t).ok().flatten())
             .unwrap_or_default();
         let describe = |spec: &ActionSpec, whose: &str| -> Vec<String> {
             let mut d = vec![format!("action: {} ({whose})", spec.name)];
@@ -1070,7 +1070,7 @@ impl Prepared<'_> {
         let home_known: BTreeMap<&str, ()> = self.home.knowledge.keys().map(|k| (k.as_str(), ())).collect();
         for kid in &self.spec.knowledge {
             let spec = self.packs.get(kid).cloned().or_else(|| {
-                self.home.knowledge.get(kid).and_then(|t| t.as_deref()).and_then(|t| crate::yaml::from_str_guarded::<KnowledgeSpec>(t).ok())
+                self.home.knowledge.get(kid).and_then(|t| t.as_deref()).and_then(|t| crate::yaml::from_str_owner::<KnowledgeSpec>(t).ok())
             });
             let new = self.packs.contains_key(kid);
             let mut d = spec.as_ref().map(|s| pack_reach(kid, s, &self.home.root)).unwrap_or_default();
@@ -1254,8 +1254,12 @@ impl<'a> Prepared<'a> {
             files: self.files(),
             rules: (!self.spec.decision_table.is_empty()).then(|| Rules {
                 rows: self.spec.decision_table.len(),
-                text: crate::yaml::to_string(&BTreeMap::from([(crate::decision_table::KEY, &self.spec.decision_table)]))
-                    .unwrap_or_default(),
+                text: {
+                    // As it will be written: without the `from` ids of the home it came from.
+                    let rows: Vec<crate::decision_table::Row> =
+                        self.spec.decision_table.iter().cloned().map(|r| crate::decision_table::Row { from: None, ..r }).collect();
+                    crate::yaml::to_string(&BTreeMap::from([(crate::decision_table::KEY, &rows)])).unwrap_or_default()
+                },
             }),
             draft_check: self.spec.draft_check,
         }
@@ -1539,7 +1543,7 @@ impl Prepared<'_> {
         }
         if added {
             // What is appended reads back as exactly the entries the ticks described.
-            let back: ActionsFile = crate::yaml::from_str_guarded::<Option<ActionsFile>>(&after)
+            let back: ActionsFile = crate::yaml::from_str_owner::<Option<ActionsFile>>(&after)
                 .map_err(|e| does_not_load(format!("the new actions.yaml would not load: {e}")))?
                 .unwrap_or_default();
             for (aid, spec) in &self.action_specs {

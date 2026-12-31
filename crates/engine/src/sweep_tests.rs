@@ -352,7 +352,7 @@ async fn an_autopilot_window_whose_row_cannot_be_written_never_opens() {
 fn spend_row(e: &Engine, id: &str, run_id: &str, reserved: f64) -> hangar_store::SpendRow {
     hangar_store::SpendRow {
         id: id.into(),
-        at: chrono::Utc::now(),
+        at: e.now(),
         period: e.clock().period(),
         kind: "run".into(),
         automation_id: Some("watch".into()),
@@ -407,7 +407,7 @@ async fn the_sweep_heals_old_pending_spend_of_ended_runs_and_of_no_run() {
     let ended = orphan(&e).await;
     e.store().fail_interrupted_runs_of(vec![ended.id.clone()]).await.expect("failed");
     let working = orphan(&e).await;
-    let hours = |h: i64| chrono::Utc::now() - chrono::Duration::hours(h);
+    let hours = |h: i64| e.now() - chrono::Duration::hours(h);
     let mut rows = vec![
         ("old-ended", ended.id.as_str(), 7),
         ("young-ended", ended.id.as_str(), 1),

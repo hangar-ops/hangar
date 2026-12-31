@@ -172,7 +172,7 @@ fn read_rows(src: &str) -> Result<Vec<Row>, String> {
         #[serde(default)]
         decision_table: Vec<Row>,
     }
-    crate::yaml::from_str_guarded::<Only>(src)
+    crate::yaml::from_str_owner::<Only>(src)
         .map(|o| o.decision_table)
         .map_err(|e| format!("the file does not read as it should ({e}): fix it first, then change the table"))
 }

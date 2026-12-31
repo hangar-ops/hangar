@@ -72,23 +72,36 @@ impl FileKind {
 /// loader checks it (its real type and its `validate()`), without other files:
 /// links to skills or packs are not checked. `None` when it loads.
 pub fn syntax_problem(kind: FileKind, text: &str) -> Option<String> {
+    syntax_problem_by(kind, text, false)
+}
+
+/// [`syntax_problem`] for a text from outside the home (a bundle, a whole automation an AI tool wrote): its YAML is
+/// read under the strict alias budget, never the owner's looser one.
+pub fn syntax_problem_strict(kind: FileKind, text: &str) -> Option<String> {
+    syntax_problem_by(kind, text, true)
+}
+
+fn syntax_problem_by(kind: FileKind, text: &str, strict: bool) -> Option<String> {
+    fn parse<T: serde::de::DeserializeOwned>(text: &str, strict: bool) -> Result<T, yaml::Error> {
+        if strict { yaml::from_str_guarded(text) } else { yaml::from_str_owner(text) }
+    }
     fn first(v: Vec<String>) -> Option<String> {
         v.into_iter().next()
     }
     let hint = |e: yaml::Error| crate::registry::yaml_hint(&e.to_string(), text);
     match kind {
-        FileKind::Settings => match yaml::from_str_guarded::<Option<Settings>>(text) {
+        FileKind::Settings => match parse::<Option<Settings>>(text, strict) {
             Ok(s) => first(s.unwrap_or_default().validate()),
             Err(e) => Some(hint(e)),
         },
-        FileKind::Connectors => match yaml::from_str_guarded::<Option<ConnectorsFile>>(text) {
+        FileKind::Connectors => match parse::<Option<ConnectorsFile>>(text, strict) {
             Ok(m) => m
                 .into_iter()
                 .flatten()
                 .find_map(|(id, c)| crate::slug::validate(&id).err().or_else(|| first(c.validate())).map(|e| format!("{id}: {e}"))),
             Err(e) => Some(hint(e)),
         },
-        FileKind::Actions => match yaml::from_str_guarded::<Option<ActionsFile>>(text) {
+        FileKind::Actions => match parse::<Option<ActionsFile>>(text, strict) {
             Ok(m) => m
                 .into_iter()
                 .flatten()
@@ -96,11 +109,11 @@ pub fn syntax_problem(kind: FileKind, text: &str) -> Option<String> {
             Err(e) => Some(hint(e)),
         },
         FileKind::Profile => first(crate::profile::Profile::parse(text).1),
-        FileKind::Automation => match yaml::from_str_guarded::<AutomationSpec>(text) {
+        FileKind::Automation => match parse::<AutomationSpec>(text, strict) {
             Ok(s) => first(s.validate()),
             Err(e) => Some(hint(e)),
         },
-        FileKind::Knowledge => match yaml::from_str_guarded::<KnowledgeSpec>(text) {
+        FileKind::Knowledge => match parse::<KnowledgeSpec>(text, strict) {
             Ok(s) => first(s.validate()),
             Err(e) => Some(hint(e)),
         },
@@ -364,11 +377,11 @@ fn without_wording(kind: FileKind, text: &str) -> Option<yaml::Value> {
     let strip = |m: &mut serde_norway::Mapping| WORDING_KEYS.iter().for_each(|k| drop(m.remove(*k)));
     let mut v: Value = match kind {
         FileKind::Skill | FileKind::Guideline => match front_of(text) {
-            Ok(Some(front)) => yaml::from_str(front).ok()?,
+            Ok(Some(front)) => yaml::from_str_owner(front).ok()?,
             Ok(None) => Value::Null,
             Err(_) => return None,
         },
-        _ => yaml::from_str(text).ok()?,
+        _ => yaml::from_str_owner(text).ok()?,
     };
     match (&mut v, kind) {
         (Value::Mapping(m), FileKind::Connectors | FileKind::Actions) => {
@@ -426,7 +439,7 @@ pub fn model_fix_refusal(kind: FileKind, old: &str, baseline: Option<&str>, new:
     }
     let by_hand = "make that change by hand, and Hangar compares later fixes with that version";
     if kind == FileKind::Automation {
-        let parse = |t: &str| yaml::from_str::<AutomationSpec>(t).ok();
+        let parse = |t: &str| yaml::from_str_owner::<AutomationSpec>(t).ok();
         let Some(n) = parse(new) else { return cannot_judge() };
         let (b, from) = match baseline.and_then(parse) {
             Some(b) => (b, "than the last version that loaded"),

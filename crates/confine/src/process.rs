@@ -225,6 +225,21 @@ fn children(dir: &Path, procs: &Procs<'_>) -> std::io::Result<Children> {
     Ok(Children { dir: dir.to_path_buf(), me, me_started: p.started })
 }
 
+/// Whether `dir` holds a child record of a process other than this one (a Hangar that is gone, or another one): the
+/// only records [`reap_orphans`] can act on. A record being written, or one that cannot be read, counts as foreign,
+/// so the sweep looks at it.
+pub fn has_foreign_records(dir: &Path) -> bool {
+    let me = std::process::id().to_string();
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    entries.flatten().any(|e| {
+        let name = e.file_name();
+        if name.to_string_lossy().starts_with(PENDING_PREFIX) {
+            return false;
+        }
+        std::fs::read_to_string(e.path()).map_or(true, |t| t.lines().nth(2) != Some(me.as_str()))
+    })
+}
+
 /// Write a child's record (0600), four lines: its pid, when it started, its
 /// Hangar's pid, when that started. `None` when it cannot be told or written.
 fn record_child(c: &Children, procs: &Procs<'_>, pid: u32) -> Option<PathBuf> {
@@ -1053,5 +1068,25 @@ mod tests {
         let out = run(spec, None).await.expect("runs");
         assert_eq!(out.stdout, "1\n", "{out:?}");
         assert!(!dir.path().join("__pycache__").exists(), "it wrote bytecode beside what it reads");
+    }
+}
+
+#[cfg(test)]
+mod foreign_record_tests {
+    use super::*;
+
+    #[test]
+    fn only_another_processs_record_is_foreign() {
+        let d = tempfile::tempdir().expect("dir");
+        assert!(!has_foreign_records(d.path()), "an empty folder");
+        let me = std::process::id();
+        std::fs::write(d.path().join("100"), format!("100\n5\n{me}\n6\n")).expect("write");
+        std::fs::write(d.path().join(format!("{PENDING_PREFIX}101")), "half").expect("write");
+        assert!(!has_foreign_records(d.path()), "this process's own record, and one being written");
+        std::fs::write(d.path().join("102"), "102\n5\n1\n6\n").expect("write");
+        assert!(has_foreign_records(d.path()), "a record of another Hangar");
+        std::fs::remove_file(d.path().join("102")).expect("rm");
+        std::fs::write(d.path().join("103"), "not a record").expect("write");
+        assert!(has_foreign_records(d.path()), "one that cannot be read is looked at");
     }
 }

@@ -60,7 +60,11 @@ use crate::confinement::TOOL_CONFIG;
 ///    pass of them cannot be told from a new one, and a sandbox that refuses
 ///    one spelling of loopback or one path of a Windows program may let the
 ///    other through.
-pub const PROBE: u32 = 8;
+///
+/// 9: the line for the AI tool's own key fails, not warns, when a real key, token or authorization header set in
+///    Hangar's environment reaches a run's commands, unless `pass_env` names it (2026-12-31, #108 SE-F03). Raised so
+///    an earlier pass that only warned about such a key is checked again.
+pub const PROBE: u32 = 9;
 
 /// Checks Verify safety gained without raising [`PROBE`], as `(id, label)`
 /// (#39): a pass under the same `PROBE` that lacks one has not run it, and the

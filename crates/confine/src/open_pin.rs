@@ -69,8 +69,7 @@ fn linux_credential_entry(entry: &str) -> bool {
 }
 
 /// The credential commands added for Linux (#108 PL-F03).
-const LINUX_CREDENTIAL_COMMANDS: &[&str] =
-    &["secret-tool", "kwallet-query", "kwalletcli", "git-credential-libsecret", "git-credential-manager", "pass"];
+use hangar_core::secrets::LINUX_CREDENTIAL_COMMANDS;
 
 fn claude_settings_pinned(mut v: serde_json::Value) -> String {
     if let Some(allow) = v["permissions"]["allow"].as_array_mut() {

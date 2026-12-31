@@ -522,9 +522,9 @@ impl Bundle {
 
     /// Each definition loads the way the loader reads it, and a skill or guideline carries no front matter that grants.
     fn check_definitions(&self) -> Result<(), Refusal> {
-        use crate::deffix::{FileKind, syntax_problem};
+        use crate::deffix::FileKind;
         let load = |label: &str, kind: FileKind, text: &str| -> Result<(), Refusal> {
-            match syntax_problem(kind, text) {
+            match crate::deffix::syntax_problem_strict(kind, text) {
                 Some(p) => Err(Refusal::new("does_not_load", format!("{label} would not load: {p}"))),
                 None => Ok(()),
             }

@@ -180,7 +180,7 @@ AI tools start with only their own variables from Hangar's environment:
 
 A tool needs its own key (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_CUSTOM_HEADERS`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) to start, so it gets it. Whether the tool hands it to the run's shell commands is the tool's doing, and Verify safety judges it with a canary run that has a host: a key that reaches the commands **fails** the tool-key line, which blocks the tool until you sign it in with its own login and remove the variable from the environment Hangar starts in, or name the variable in `pass_env` to accept the risk (then the line only warns). Codex drops key-like names from its commands by itself.
 
-Codex's commands also drop anything named like a secret. `hangar.yaml` `pass_env: [NAME]` passes more, with a warning for names that look secret.
+Codex's commands also drop anything named like a secret. `hangar.yaml` `pass_env: [NAME]` passes more, with a warning for names that look secret; naming the AI tool's own key there is how you accept that it reaches a run's commands, which Verify safety otherwise fails (below).
 
 **Claude Code's sandbox always allows the system keychain service** (the macOS keychain; GNOME Keyring or KWallet on Linux). Hangar refuses the commands that read credentials from it (`security`, `git credential`, `gh auth token`, `docker-credential-*`, and on Linux `secret-tool`, `kwallet-query`, `kwalletcli`, `pass`, `git-credential-libsecret` and `git-credential-manager`, and the like), but an automation granting an interpreter could still reach it: the interpreter warning says so.
 

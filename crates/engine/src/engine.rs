@@ -1248,7 +1248,8 @@ impl Engine {
         }
         // A killed `hangar verify` leaves a record of its AI tool and no run: the folder is looked at too (#108 RG-F02).
         let children = self.inner.layout.children();
-        let children_left = std::fs::read_dir(&children).is_ok_and(|mut d| d.next().is_some());
+        // Only records of another process can be reaped: this Hangar's own children are looked at by nobody on a tick.
+        let children_left = crate::process::has_foreign_records(&children);
         if listed.is_empty() && !children_left && self.inner.store.running_eval_sets().await.unwrap_or_default().is_empty() {
             return 0;
         }
@@ -1276,8 +1277,9 @@ impl Engine {
         let running_sets = self.inner.store.running_eval_sets().await.unwrap_or_default();
         let own_sets = self.inner.evaluating.lock().map(|s| s.clone()).unwrap_or_default();
         let dead_sets: Vec<String> = running_sets.into_iter().filter(|id| !own_sets.contains(id)).collect();
-        // The programs of a Hangar that is gone are stopped whether or not a run is left (#108 RG-F02).
-        let reaped = crate::process::reap_orphans(&children);
+        // The programs of a Hangar that is gone are stopped whether or not a run is left (#108 RG-F02), and only then:
+        // a tick with nothing to reap does not list every process on the machine.
+        let reaped = if children_left || !orphans.is_empty() { crate::process::reap_orphans(&children) } else { Default::default() };
         if reaped.stopped > 0 {
             tracing::warn!("{} program(s) of a Hangar that is gone were still running; they are stopped now", reaped.stopped);
         }

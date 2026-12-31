@@ -308,7 +308,7 @@ impl<S: crate::Scope> Engine<S> {
         if let Err(e) = core::verify_with(text, ticked, item) {
             return Some(e);
         }
-        hangar_core::deffix::syntax_problem(hangar_core::deffix::FileKind::Automation, text)
+        hangar_core::deffix::syntax_problem_strict(hangar_core::deffix::FileKind::Automation, text)
     }
 }
 

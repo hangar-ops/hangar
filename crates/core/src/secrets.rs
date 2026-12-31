@@ -362,8 +362,7 @@ pub const CREDENTIAL_COMMANDS: &[&str] = &[
 ];
 
 /// The credential commands of Linux, which `docs/definitions.md` names next to the macOS ones.
-#[cfg(test)]
-const LINUX_CREDENTIAL_COMMANDS: &[&str] =
+pub const LINUX_CREDENTIAL_COMMANDS: &[&str] =
     &["secret-tool", "kwallet-query", "kwalletcli", "git-credential-libsecret", "git-credential-manager", "pass"];
 
 /// Hangar's environment as text pairs. A variable whose name or value is not valid Unicode is
