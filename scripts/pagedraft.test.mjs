@@ -103,6 +103,15 @@ test("each state of a page draft says what happened, and offers Undo only while 
   const undone = text(status(draft({ written, undo: { available: false, done: true, until: "x" } }, sent), left));
   assert.match(undone, /^ ?Undone\./);
   assert.ok(!/Sent through/.test(undone), "an undone write is not also drawn as sent");
+  // CR-F02 (#108): an Undo cut off before its call is offered again and says so; one that could not be confirmed asks.
+  const cut = { available: true, done: false, cut_off: true, until: "2027-01-04T00:00:00Z" };
+  assert.match(text(status(draft({ written, undo: cut }, sent), left)), /Undo was cut off; it is offered again\. Hangar stopped before it asked Notion for anything/);
+  assert.match(v(status(draft({ written, undo: cut }, sent), left)), /data-pageundo=/);
+  const unconfirmed = status(draft({ written, undo: { available: false, done: false, unconfirmed: true, until: "x", reason: "Hangar could not confirm the Undo" } }, sent), left);
+  assert.match(text(unconfirmed), /Hangar could not confirm the Undo\. It asked Notion to put back the version from before the write/);
+  assert.match(v(unconfirmed), /data-pageundoconfirm="1"[^>]*>.*It is undone/s);
+  assert.match(v(unconfirmed), /data-pageundoconfirm="0"/);
+  assert.doesNotMatch(v(unconfirmed), /Undo is not available/);
   const noUndo = text(status(draft({ written, undo: { available: false, done: false, until: "x", reason: "the connector has no way to delete a page" } }, sent), left));
   assert.match(noUndo, /Undo is not available\. The connector has no way to delete a page\./);
   assert.match(text(status(draft({ written }, { ...sent, changed: [{ approved: "a", sent: "b" }] }), left)), /Sent, but Notion changed the text\..*− a.*\+ b/);
@@ -154,6 +163,12 @@ test("the tabs, Raw and Check again and Undo are wired to what they say", () => 
   assert.deepEqual(calls.map(([n, t]) => `${n}:${t}`), ["check:click", "undo:click"]);
   for (const [, , fn] of calls) fn();
   assert.deepEqual([checked, undone], [1, 1]);
+  // The two answers to an Undo that could not be confirmed.
+  const said = [];
+  const confirmRoot = { querySelector: (sel) => { const m = /^\[data-pageundoconfirm="([01])"\]$/.exec(sel); return m ? { addEventListener: (_, fn) => said.push([m[1], fn]) } : null; } };
+  bind(confirmRoot, draft({}), { check() {}, undo() {}, confirm: (done) => said.push(["called", done]) });
+  for (const [k, fn] of said.splice(0)) if (k !== "called") fn();
+  assert.deepEqual(said, [["called", true], ["called", false]]);
   const created = draft({ mode: "create" }, { body: "## Hi", subject: "N" });
   bind(root, created, { check() {}, undo() {} });
   click({ "[data-pageraw]": { pageraw: "1" } });

@@ -166,7 +166,16 @@ pub struct Sources {
     pub countdowns: std::collections::HashMap<String, crate::send_after::CountdownView>,
     /// Drafts a countdown sent that are in `drafts_done` (#75): sent because nobody stopped them.
     pub countdown_sent: std::collections::HashSet<String>,
+    /// Why the countdown sends could not all be read (the list, or a draft in it), one per kind of failure.
+    pub countdown_unread: Vec<String>,
+    /// The countdown list hit its cap: there are at least that many.
+    pub countdown_capped: bool,
+    /// Why the waiting drafts' deadlines could not be read, when the return list asked for them.
+    pub deadlines_unread: Option<String>,
 }
+
+/// The most countdown sends `Store::countdown_sent_since` returns.
+const COUNTDOWN_QUERY: usize = 500;
 
 fn e2s<T>(r: Result<T>) -> std::result::Result<T, String> {
     r.map_err(|e| e.to_string())
@@ -206,7 +215,13 @@ impl<S: crate::Scope> Engine<S> {
         let from = back.as_ref().map_or(since, |a| since.min(a.started_at));
         let mut src = self.today_sources(from).await;
         if back.is_some() {
-            src.deadlines = Some(self.waiting_deadlines().await);
+            match self.waiting_deadlines().await {
+                Ok(d) => src.deadlines = Some(d),
+                Err(e) => {
+                    src.deadlines = Some(Vec::new());
+                    src.deadlines_unread = Some(e);
+                }
+            }
         }
         let mut today = build(&src, tz, now, from, known);
         let phrase = |t: DateTime<Utc>| hangar_core::why::since_text(&t.with_timezone(tz), &now.with_timezone(tz));
@@ -224,16 +239,16 @@ impl<S: crate::Scope> Engine<S> {
     }
 
     /// Each waiting draft's deadline, by the href of its line on Today.
-    async fn waiting_deadlines(&self) -> Vec<(String, DateTime<Utc>)> {
+    async fn waiting_deadlines(&self) -> std::result::Result<Vec<(String, DateTime<Utc>)>, String> {
         let waiting =
             DraftFilter { statuses: vec![DraftStatus::Pending], limit: Some(crate::overview::INBOX_DRAFTS), ..Default::default() };
         let mut out = Vec::new();
-        for d in self.store().list_drafts(waiting).await.unwrap_or_default() {
+        for d in self.store().list_drafts(waiting).await.map_err(|e| e.to_string())? {
             if let Some(at) = self.draft_deadline(&d).await {
                 out.push((format!("#/inbox/{}", d.id), at));
             }
         }
-        out
+        Ok(out)
     }
 
     /// The owner has looked at Today up to `through` in the browser holding `token` (#49). Refused when a "since"
@@ -273,14 +288,32 @@ impl<S: crate::Scope> Engine<S> {
         // Sent because nobody stopped them (#75): their policy is still `approve`, so they are found by their countdown.
         let mut countdown_sent = std::collections::HashSet::new();
         let mut done_extra = Vec::new();
-        for id in store.countdown_sent_since(since).await.unwrap_or_default() {
-            if let Ok(d) = store.get_draft(&id).await
-                && matches!(d.status, DraftStatus::Sent | DraftStatus::Drafted)
-                && d.decided_at.is_some_and(|t| t > since)
-            {
-                countdown_sent.insert(id);
-                done_extra.push(d);
+        let mut countdown_unread = Vec::new();
+        let mut countdown_capped = false;
+        match store.countdown_sent_since(since).await {
+            Ok(ids) => {
+                countdown_capped = ids.len() >= COUNTDOWN_QUERY;
+                for id in ids {
+                    match store.get_draft(&id).await {
+                        Ok(d)
+                            if matches!(d.status, DraftStatus::Sent | DraftStatus::Drafted) && d.decided_at.is_some_and(|t| t > since) =>
+                        {
+                            countdown_sent.insert(id);
+                            done_extra.push(d);
+                        }
+                        Ok(_) => {}
+                        // A draft that is gone has nothing to show: not a read that failed.
+                        Err(hangar_store::StoreError::NotFound(_)) => {}
+                        Err(e) => {
+                            let why = unreadable("a draft sent after its countdown", &e.to_string());
+                            if !countdown_unread.contains(&why) {
+                                countdown_unread.push(why);
+                            }
+                        }
+                    }
+                }
             }
+            Err(e) => countdown_unread.push(unreadable("drafts sent after their countdown", &e.to_string())),
         }
         let mut countdowns = std::collections::HashMap::new();
         for (d, v) in self.live_countdown_views().await {
@@ -290,6 +323,9 @@ impl<S: crate::Scope> Engine<S> {
             deadlines: None,
             countdowns,
             countdown_sent,
+            countdown_unread,
+            countdown_capped,
+            deadlines_unread: None,
             needs: self.needs().await,
             drafts: match store.list_drafts(waiting).await {
                 Ok(v) => Ok(self.awake_drafts(v).await),
@@ -506,6 +542,8 @@ where
                     )
                 })
                 .collect();
+            // The countdown list has its own cap: hit, the sources are "at least" too.
+            let read = if src.countdown_capped { read.max(SINCE_QUERY) } else { read };
             count("auto_sent", "drafts sent on their own", "#/inbox?show=decided", &rows, read);
             found.extend(rows);
         }
@@ -536,6 +574,7 @@ where
         }
         Err(e) => news.unreadable.push(unreadable("cases", e)),
     }
+    news.unreadable.extend(src.countdown_unread.iter().cloned());
     found.sort_by_key(|a| std::cmp::Reverse(a.0));
     // The return list (#71) tells what went out on its own first, then what ended, then runs; newest first within each.
     if src.deadlines.is_some() {
@@ -648,6 +687,9 @@ where
     next_s.lines = coming.into_iter().take(NEXT_MAX).map(|(_, l)| l).collect();
 
     // ---- The quiet state: only when every source was read and nothing needs the owner ----
+    if let Some(e) = &src.deadlines_unread {
+        now_s.unreadable.push(unreadable("the drafts' deadlines", e));
+    }
     let all_read = now_s.unreadable.is_empty() && news.unreadable.is_empty() && next_s.unreadable.is_empty();
     let quiet = (all_read && now_s.lines.is_empty()).then(|| match first_run {
         Some((t, id)) => format!("Nothing needs you. Next run: {id} at {}.", phrase(t)),

@@ -38,6 +38,19 @@ pub fn table_section(rows: &[Row]) -> Option<String> {
     Some(s)
 }
 
+/// What the table says about one draft (`Engine::table_hold`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableHold {
+    /// A row holds it.
+    Held,
+    /// Whether a row does could not be read.
+    Unread,
+}
+
+/// The tables read in one list or batch call, by run: each run's rows are read once, not once per draft.
+#[derive(Debug, Default)]
+pub struct TableCache(std::sync::Mutex<std::collections::HashMap<String, std::result::Result<Vec<Row>, String>>>);
+
 /// Why a draft waits when the table cannot be checked for it.
 pub(crate) const UNREADABLE: &str = "Waiting for you: Hangar could not read its run or case to check your decision table.";
 
@@ -136,6 +149,27 @@ impl<S: crate::Scope> Engine<S> {
     pub(crate) async fn table_holds(&self, d: &Draft) -> Option<Stop> {
         let Ok(run) = self.inner.store.get_run(&d.run_id).await else { return Some(Stop::Unreadable) };
         stop_for(&self.table_for(&run).await, &d.action)
+    }
+
+    /// What the decision table says about `d`, reading its run's table once per run through `cache`: the Inbox tags it,
+    /// a batch leaves it out and no chat or notification offers it buttons.
+    pub async fn table_hold(&self, d: &Draft, cache: &TableCache) -> Option<TableHold> {
+        let cached = cache.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&d.run_id).cloned();
+        let rows = match cached {
+            Some(rows) => rows,
+            None => {
+                let rows = match self.inner.store.get_run(&d.run_id).await {
+                    Ok(run) => self.table_for(&run).await,
+                    Err(_) => Err(UNREADABLE.to_string()),
+                };
+                cache.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(d.run_id.clone(), rows.clone());
+                rows
+            }
+        };
+        stop_for(&rows, &d.action).map(|s| match s {
+            Stop::Row(_) => TableHold::Held,
+            Stop::Unreadable => TableHold::Unread,
+        })
     }
 }
 

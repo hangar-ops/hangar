@@ -942,9 +942,49 @@ async fn an_undo_the_page_does_not_show_is_not_done_and_its_claim_stays() {
     let e = h.e.undo_page(&d.id).await.expect_err("not proven");
     assert!(e.to_string().contains("could not confirm"), "{e}");
     let view = h.e.page_undo_view(&get(&h, &d.id).await).await.expect("view");
-    assert!(!view.done && !view.available && view.reason.as_deref().is_some_and(|r| r.contains("check the page")), "{view:?}");
+    assert!(!view.done && !view.available && view.unconfirmed, "{view:?}");
+    assert!(view.reason.as_deref().is_some_and(|r| r.contains("could not confirm the Undo")), "{view:?}");
     assert!(h.e.store().is_own_page("notes", "notion", NEW_ID).await.expect("own"), "still the action's own");
     assert!(h.e.undo_page(&d.id).await.is_err(), "never run twice");
+}
+
+/// CR-F02: an Undo cut off before its call is handed over is offered again; one cut off after it is the owner's to settle.
+#[tokio::test]
+async fn an_undo_cut_off_before_its_call_is_released_and_one_that_was_called_waits_for_the_owner() {
+    let h = harness();
+    let d = sent_page(&h).await;
+    // A stop after the claim, before the call: released at start (and on a tick), offered again, and says so.
+    assert!(h.e.store().claim_page_undo(&d.id).await.expect("claim"));
+    let view = h.e.page_undo_view(&get(&h, &d.id).await).await.expect("view");
+    assert!(!view.available && !view.unconfirmed, "{view:?}");
+    assert!(h.e.settle_page_undo(&d.id, true).await.is_err(), "a claim that never called is not the owner's to settle");
+    assert_eq!(h.e.release_cut_off_page_undos().await, 1);
+    let view = h.e.page_undo_view(&get(&h, &d.id).await).await.expect("view");
+    assert!(view.available && view.cut_off, "{view:?}");
+    assert_eq!(h.e.release_cut_off_page_undos().await, 0, "once");
+    assert!(h.e.store().claim_page_undo(&d.id).await.expect("claim"));
+    // After the call was handed over the claim is not released by itself.
+    assert!(h.e.store().mark_page_undo_calling(&d.id).await.expect("calling"));
+    assert_eq!(h.e.release_cut_off_page_undos().await, 0);
+    let view = h.e.page_undo_view(&get(&h, &d.id).await).await.expect("view");
+    assert!(view.unconfirmed && !view.available, "{view:?}");
+    // While the Undo's own read-back holds the page, it is running, not unconfirmed, and the owner's word is refused.
+    let held = h.e.hold_page_for_test(hangar_core::page::Provider::Notion, NEW_ID).await;
+    let view = h.e.page_undo_view(&get(&h, &d.id).await).await.expect("view");
+    assert!(!view.unconfirmed && !view.available, "{view:?}");
+    assert!(matches!(h.e.settle_page_undo(&d.id, true).await, Err(EngineError::Conflict(e)) if e.contains("running")));
+    drop(held);
+    assert!(h.e.page_undo_view(&get(&h, &d.id).await).await.expect("view").unconfirmed);
+    // "It is not undone": offered again. Both owner actions are compare-and-set and audited.
+    h.e.settle_page_undo(&d.id, false).await.expect("not undone");
+    assert!(h.e.page_undo_view(&get(&h, &d.id).await).await.expect("view").available);
+    assert!(matches!(h.e.settle_page_undo(&d.id, false).await, Err(EngineError::Conflict(_))), "settled once");
+    assert!(h.e.store().claim_page_undo(&d.id).await.expect("claim"));
+    assert!(h.e.store().mark_page_undo_calling(&d.id).await.expect("calling"));
+    let done = h.e.settle_page_undo(&d.id, true).await.expect("undone");
+    assert!(done.outcome.as_deref().is_some_and(|o| o.contains("Undone on")), "{:?}", done.outcome);
+    assert!(h.e.page_undo_view(&get(&h, &d.id).await).await.expect("view").done);
+    assert!(h.e.settle_page_undo(&d.id, false).await.is_err(), "a finished undo is not reopened");
 }
 
 #[tokio::test]

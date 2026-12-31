@@ -349,6 +349,7 @@ async fn a_source_that_cannot_be_read_is_a_line_and_never_the_quiet_state() {
         ("action_items", "next", "action items"),
         ("runs", "news", "runs"),
         ("drafts", "news", "drafts sent on their own"),
+        ("send_countdowns", "news", "drafts sent after their countdown"),
         ("cases", "news", "cases"),
         ("cases", "next", "cases"),
         ("trigger_state", "next", "schedules"),
@@ -365,6 +366,16 @@ async fn a_source_that_cannot_be_read_is_a_line_and_never_the_quiet_state() {
         assert!(lines.iter().any(|l| l.starts_with(&format!("couldn't read {what}: "))), "{table}/{section}: {lines:?}");
         assert_eq!(t.quiet, None, "{table}: an unreadable source is not 'all quiet'");
     }
+}
+
+/// RS-F03: a countdown row whose draft is gone is skipped, not reported as unreadable.
+#[tokio::test]
+async fn a_countdown_whose_draft_is_gone_is_not_an_unreadable_source() {
+    let (_h, e) = home();
+    e.store().add_countdown("ghost", "digest", "log", 60, now() - Duration::hours(2)).await.expect("row");
+    e.store().end_countdown("ghost", "sent", None, now() - Duration::hours(1)).await.expect("ended");
+    let t = today(&e, Some(now() - Duration::hours(3))).await;
+    assert!(t.news.unreadable.is_empty(), "{:?}", t.news.unreadable);
 }
 
 #[tokio::test]

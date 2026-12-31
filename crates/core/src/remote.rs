@@ -96,6 +96,14 @@ pub enum Refusal {
     UnknownConnector,
     /// The draft check found it may go against the owner's rules, or could not check it: decided where that is shown.
     Checked,
+    /// A row of the owner's decision table holds it: decided where the rule is shown.
+    TableHeld,
+    /// Delivering it would search the mailbox for the message to reply to: nobody would see which one.
+    SearchesMail,
+    /// Its action's policy is now `never`: decided in the Inbox, as a batch leaves it alone.
+    Policy,
+    /// Whether the decision table holds it could not be read: it fails closed.
+    TableUnread,
 }
 
 impl Refusal {
@@ -109,6 +117,10 @@ impl Refusal {
             Refusal::Contract => "it breaks its action's contract.",
             Refusal::Unchecked => "Hangar has not checked where it goes.",
             Refusal::Checked => "the draft check found it may go against your rules, or could not check it.",
+            Refusal::TableHeld => "your decision table holds drafts like this: decide it where the rule is shown.",
+            Refusal::SearchesMail => "it would search your mailbox for the message it replies to, and nobody has seen which one.",
+            Refusal::Policy => "its action is switched to never now: decide it in the Inbox.",
+            Refusal::TableUnread => "Hangar could not read your decision table for it, so it is decided in the Inbox.",
             Refusal::PageChange => "it changes a page that exists: its diff is decided on its own page.",
             Refusal::NoUndo => "its action publishes a page that the connector cannot take back.",
             Refusal::UnknownConnector => "its action's connector is not in connectors.yaml, so its tools cannot be judged.",
@@ -948,6 +960,10 @@ mod tests {
             Refusal::PageChange,
             Refusal::NoUndo,
             Refusal::Checked,
+            Refusal::TableHeld,
+            Refusal::SearchesMail,
+            Refusal::Policy,
+            Refusal::TableUnread,
         ] {
             assert!(r.reason().ends_with('.'));
         }

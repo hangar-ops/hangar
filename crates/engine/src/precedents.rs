@@ -37,19 +37,38 @@ fn title_of(run: &Run) -> &str {
     run.title.trim_start_matches("Re-run: ")
 }
 
-/// The words a run's situation is made of: its title, its text inputs, its event's title and its case's title.
-pub(crate) fn situation_of(run: &Run, case: Option<&Case>) -> String {
+/// The run's own titles: its title, its event's title and its case's title.
+fn titles_of(run: &Run, case: Option<&Case>) -> Vec<String> {
     let mut s = vec![title_of(run).to_string()];
-    if let Some(o) = run.inputs.as_object() {
-        s.extend(o.values().filter_map(|v| v.as_str()).map(String::from));
-    }
     if let Some(t) = run.event.as_ref().and_then(|e| e.get("title")).and_then(|t| t.as_str()) {
         s.push(t.to_string());
     }
     if let Some(c) = case {
         s.push(c.title.clone());
     }
+    s
+}
+
+/// The text inputs of a run, outside text.
+fn text_inputs(run: &Run) -> Vec<String> {
+    run.inputs.as_object().map(|o| o.values().filter_map(|v| v.as_str()).map(String::from).collect()).unwrap_or_default()
+}
+
+/// The words a run's situation is made of: its title, its text inputs, its event's title and its case's title.
+pub(crate) fn situation_of(run: &Run, case: Option<&Case>) -> String {
+    let mut s = titles_of(run, case);
+    s.extend(text_inputs(run));
     s.join("\n")
+}
+
+/// What `precedent::pick` matches a run on: its titles, then at most [`precedent::MAX_INPUT_WORDS`] words of its text
+/// inputs (outside text must not drown the titles), and the titles alone.
+pub(crate) fn matching_of(run: &Run, case: Option<&Case>) -> (String, String) {
+    let titles = titles_of(run, case).join("\n");
+    // The first words of the inputs, in the order they are written (not the alphabet's).
+    let inputs: Vec<String> =
+        precedent::words_in_order(&text_inputs(run).join("\n")).into_iter().take(precedent::MAX_INPUT_WORDS).collect();
+    (format!("{titles}\n{}", inputs.join(" ")), titles)
 }
 
 /// A re-run's note as a decision: `None` for a run that is no re-run, or one Hangar retried on its own. A retry of a
@@ -203,7 +222,8 @@ impl<S: crate::Scope> Engine<S> {
             self.registry().resolve(&run.automation_id).map(|r| r.automation.spec.name.clone()).unwrap_or_default(),
             run.automation_id
         );
-        Some(precedent::pick(candidates, &situation_of(run, case), run.case_id.as_deref(), &named))
+        let (situation, titles) = matching_of(run, case);
+        Some(precedent::pick(candidates, &situation, &titles, run.case_id.as_deref(), &named))
     }
 
     /// The precedents `run` was given, read again by their sources (one no longer there, such as an item deleted
@@ -227,5 +247,59 @@ impl<S: crate::Scope> Engine<S> {
             out.extend(found);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(title: &str, inputs: serde_json::Value) -> Run {
+        Run {
+            id: "r".into(),
+            automation_id: "a".into(),
+            case_id: None,
+            trigger: hangar_core::enums::TriggerKind::Event,
+            title: title.into(),
+            status: hangar_core::enums::RunStatus::Running,
+            closure: hangar_core::enums::Closure::Open,
+            summary: None,
+            error: None,
+            inputs,
+            event: None,
+            findings: vec![],
+            cost_usd: None,
+            agent: None,
+            model: None,
+            tokens: None,
+            steps: vec![],
+            deadline: None,
+            context: Default::default(),
+            kind: RunKind::Real,
+            eval: None,
+            stop: None,
+            created_at: Utc::now(),
+            started_at: None,
+            finished_at: None,
+        }
+    }
+
+    /// DM-F01: what a run's text inputs add to its matching is capped, and the titles are matched on their own too.
+    #[test]
+    fn text_inputs_add_a_few_words_and_the_titles_alone_are_kept_apart() {
+        let padding: Vec<String> = (0..100).map(|i| format!("padword{i:03}")).collect();
+        let r = run("[VOTE] Release Lumen 3.2.0rc1", serde_json::json!({ "notes": padding.join(" ") }));
+        let (situation, titles) = matching_of(&r, None);
+        assert_eq!(titles, "[VOTE] Release Lumen 3.2.0rc1");
+        let from_inputs = precedent::words(&situation).into_iter().filter(|w| w.starts_with("padword")).count();
+        assert_eq!(from_inputs, precedent::MAX_INPUT_WORDS);
+        assert!(!precedent::words(&titles).iter().any(|w| w.starts_with("padword")));
+        // The words kept are the first written, not the first in the alphabet.
+        let r = run(
+            "T",
+            serde_json::json!({ "n": "zulu yankee xray whiskey victor uniform tango sierra romeo quebec papa oscar november mike" }),
+        );
+        let (situation, _) = matching_of(&r, None);
+        assert!(situation.contains("zulu") && !situation.contains("november") && !situation.contains("mike"), "{situation}");
     }
 }

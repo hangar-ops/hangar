@@ -245,6 +245,7 @@ pub fn routes() -> Router<Engine> {
         .route("/drafts/{id}/reject", post(drafts::reject))
         .route("/drafts/{id}/undo", post(drafts::undo))
         .route("/drafts/{id}/page-undo", post(drafts::page_undo))
+        .route("/drafts/{id}/page-undo/confirm", post(drafts::page_undo_confirm))
         .route("/drafts/{id}/page-check", post(drafts::page_check))
         .route("/drafts/{id}/stop-countdown", post(drafts::stop_countdown))
         .route("/drafts/{id}/seen", post(drafts::seen))

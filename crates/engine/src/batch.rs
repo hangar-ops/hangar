@@ -102,6 +102,17 @@ impl<S: crate::Scope> Engine<S> {
     /// function behind both the Inbox's groups and the batch route; anything it
     /// cannot read counts against the draft.
     pub(crate) async fn batch_alone(&self, reg: &crate::engine::CurrentPolicy, d: &Draft, known: &Known) -> Option<Alone> {
+        self.batch_alone_with(reg, d, known, &crate::decision_table::TableCache::default()).await
+    }
+
+    /// [`Self::batch_alone`] reading each run's decision table through `tables` (once per run in one call).
+    pub(crate) async fn batch_alone_with(
+        &self,
+        reg: &crate::engine::CurrentPolicy,
+        d: &Draft,
+        known: &Known,
+        tables: &crate::decision_table::TableCache,
+    ) -> Option<Alone> {
         let action = reg.action(&d.action);
         let connector = action.and_then(|a| match &a.kind {
             ActionKind::Agent { connector, .. } | ActionKind::Page { connector, .. } => reg.connector(connector),
@@ -127,6 +138,12 @@ impl<S: crate::Scope> Engine<S> {
             (Ok(Some(then)), Some(a)) => then != a.fingerprint(),
             _ => true,
         };
+        // A row of the decision table holds it (or whether one does cannot be read): decided where the rule is shown.
+        let table = match self.table_hold(d, tables).await {
+            None => batch::Table::Clear,
+            Some(crate::decision_table::TableHold::Held) => batch::Table::Held,
+            Some(crate::decision_table::TableHold::Unread) => batch::Table::Unread,
+        };
         let none = HashSet::new();
         let known = known.get(&(d.automation_id.clone(), d.action.clone())).unwrap_or(&none);
         batch::alone(&Facts {
@@ -135,6 +152,8 @@ impl<S: crate::Scope> Engine<S> {
             connector,
             held,
             flagged,
+            table,
+            searches: crate::drafts::searches_for_message(reg, d),
             policy_now: reg.policy_now_of(&d.automation_id, &d.action),
             contract_broken: !crate::drafts::contract_violations(reg, d).is_empty(),
             contract_edited: edited,
@@ -155,9 +174,10 @@ impl<S: crate::Scope> Engine<S> {
         // A snoozed draft is not in a group while it is away (#50); it still waits, undecided.
         let pending = self.awake_drafts(pending).await;
         let known = self.known_recipients().await?;
+        let tables = crate::decision_table::TableCache::default();
         let mut groups: Vec<Group> = vec![];
         for d in pending {
-            if self.batch_alone(&reg, &d, &known).await.is_some() {
+            if self.batch_alone_with(&reg, &d, &known, &tables).await.is_some() {
                 continue;
             }
             let key = batch::group_key(&d);
@@ -210,7 +230,7 @@ impl Engine {
         let together = Together { size: shown.len() as u32 };
         for (s, d) in found {
             // Asked again now, for this id, whatever the page showed.
-            if let Some(why) = self.batch_alone(&reg, &d, &known).await {
+            if let Some(why) = self.batch_alone_with(&reg, &d, &known, &crate::decision_table::TableCache::default()).await {
                 out.skipped.push(Skipped { id: d.id, why: format!("it must be decided on its own: {}", why.reason()) });
                 continue;
             }

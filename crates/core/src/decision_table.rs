@@ -58,6 +58,15 @@ pub struct Row {
     pub from: Option<String>,
 }
 
+/// The one word Hangar matches `w` as (folded, see [`crate::precedent::fold`]), or `None` when `w` is no single word.
+fn folded(w: &str) -> Option<String> {
+    let mut found = crate::precedent::words(w).into_iter();
+    match (found.next(), found.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    }
+}
+
 impl Row {
     /// What is wrong with the row, in the owner's terms.
     pub fn validate(&self) -> Vec<String> {
@@ -69,7 +78,7 @@ impl Row {
             p.push(format!("`about` names {} words, at most {MAX_ABOUT}", self.about.len()));
         }
         for w in &self.about {
-            if crate::precedent::words(w).into_iter().collect::<Vec<_>>() != [w.clone()] {
+            if folded(w).is_none() {
                 p.push(format!(
                     "`about`: `{w}` is not a word Hangar matches (lowercase letters and digits, three or more, not a common word)"
                 ));
@@ -114,7 +123,9 @@ impl Row {
 
     /// Whether the row applies to a case whose distinctive words are `case`.
     pub fn applies(&self, case: &BTreeSet<String>) -> bool {
-        !self.about.is_empty() && self.about.iter().all(|w| case.contains(w))
+        // Both sides are folded: a word written with a Cyrillic letter, a ligature or a full-width one matches the
+        // case's folded words, and a row written before folding existed keeps applying.
+        !self.about.is_empty() && self.about.iter().all(|w| folded(w).is_some_and(|f| case.contains(&f)))
     }
 
     /// Whether the row decides drafts of `action`.
@@ -304,7 +315,8 @@ mod tests {
     fn a_row_says_what_is_wrong_with_it() {
         let bad = |r: Row| r.validate().join("; ");
         assert!(bad(row(Outcome::Hold, &[], None, "x y z")).contains("names no word"));
-        assert!(bad(row(Outcome::Hold, &["Vote"], None, "x")).contains("not a word Hangar matches"));
+        assert!(bad(row(Outcome::Hold, &["two words"], None, "x")).contains("not a word Hangar matches"));
+        assert!(row(Outcome::Hold, &["Vote"], None, "x").validate().is_empty(), "written in capitals, it is matched folded");
         assert!(bad(row(Outcome::Hold, &["the"], None, "x")).contains("not a word Hangar matches"));
         assert!(bad(row(Outcome::Hold, &["vote"], None, "")).contains("`words` is empty"));
         assert!(bad(row(Outcome::Hold, &["vote"], None, "one\ntwo")).contains("more than one line"));
@@ -336,6 +348,55 @@ mod tests {
         assert_eq!(rows_in(&back), std::slice::from_ref(&tell));
         let none = remove_row(&back, 0, &tell).expect("removed");
         assert_eq!(none, src, "the key goes with its last row");
+    }
+
+    /// A row written with look-alike letters (before words were folded) still loads and still holds.
+    #[test]
+    fn a_row_word_written_with_look_alike_letters_still_validates_and_applies() {
+        for w in ["россия", "ｌｕｍｅｎ", "ﬁnance", "ΣΟΦΟΣ"] {
+            let r = row(Outcome::Hold, &[w], None, "Wait.");
+            assert!(r.validate().is_empty(), "{w}: {:?}", r.validate());
+        }
+        let ru = vec![row(Outcome::Hold, &["россия"], None, "Wait.")];
+        assert_eq!(applying(&ru, "Релиз россия 1.0").len(), 1);
+        assert_eq!(applying(&ru, "Release poccия").len(), 1, "a Latin spelling of the same letters");
+        let full = vec![row(Outcome::Hold, &["ｌｕｍｅｎ"], None, "Wait.")];
+        assert_eq!(applying(&full, "[VOTE] Release Lumen 3.2").len(), 1);
+        let sigma = vec![row(Outcome::Never, &["ΟΔΥΣΣΕΥΣ"], None, "No.")];
+        assert_eq!(applying(&sigma, "Οδυσσευς here").len(), 1, "a final sigma folds like the whole word");
+        let written = vec![row(Outcome::Hold, &["οδυσσευσ"], None, "Wait.")];
+        assert_eq!(applying(&written, "ΟΔΥΣΣΕΥΣ here").len(), 1, "a row written with a plain sigma matches the all-caps title");
+    }
+
+    #[test]
+    fn removing_the_last_row_keeps_the_owners_comments() {
+        let src = "name: A\ndecision_table:  # my rules\n  # why these rules exist\n  - about: [vote]\n    outcome: hold\n    words: one\nlifecycle: single\n";
+        let r = rows_in(src)[0].clone();
+        let out = remove_row(src, 0, &r).expect("removed");
+        assert_eq!(out, "name: A\n# my rules\n# why these rules exist\nlifecycle: single\n");
+        let off = crate::tag_edit::set_top_entry("name: A\ndraft_check: true # keep\n", "draft_check", None, &[]);
+        assert_eq!(off, "name: A\n# keep\n");
+    }
+
+    /// DM-F04: a `#` in a quoted value is no comment, and the lines of a block scalar are text.
+    #[test]
+    fn only_real_comments_are_kept_when_an_entry_goes() {
+        use crate::tag_edit::set_top_entry;
+        let quoted = "name: A\nnote: \"a # b\"\nlifecycle: single\n";
+        assert_eq!(set_top_entry(quoted, "note", None, &[]), "name: A\nlifecycle: single\n", "a # inside quotes is the value's");
+        let block = "name: A\nnote: |\n  # not a comment\n  text\n# mine\nlifecycle: single\n";
+        let out = set_top_entry(block, "note", None, &[]);
+        assert!(!out.contains("not a comment") && out.contains("lifecycle: single"), "{out}");
+        let kept = "name: A\nnote: x  # keep me\n  # and me\nlifecycle: single\n";
+        assert_eq!(set_top_entry(kept, "note", None, &[]), "name: A\n# keep me\n# and me\nlifecycle: single\n");
+        // Escaped quotes do not end a quoted value, so a # after them is still inside it; a trailing `|` in a plain
+        // value is not a block indicator, so the comment lines after it are comments.
+        let esc = "name: A\nnote: \"say \\\" # b\" # real\nother: 'it''s # x'\n";
+        assert_eq!(set_top_entry(esc, "note", None, &[]), "name: A\n# real\nother: 'it''s # x'\n");
+        let sq = "name: A\nnote: 'it''s # x' # real\nlifecycle: single\n";
+        assert_eq!(set_top_entry(sq, "note", None, &[]), "name: A\n# real\nlifecycle: single\n");
+        let pipe = "name: A\nnote: a |\n  # a comment\nlifecycle: single\n";
+        assert!(set_top_entry(pipe, "note", None, &[]).contains("# a comment"));
     }
 
     #[test]

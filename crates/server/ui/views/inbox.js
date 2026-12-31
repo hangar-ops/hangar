@@ -346,7 +346,7 @@ export async function renderInbox(host, params) {
       runRing(RING[d.status] || "cancelled"),
       html`<a href="${hashFor(`#/inbox/${d.id}`, p.query)}">${d.subject || d.action_name || d.action}</a>`,
       ago(d.created_at),
-      meta([cdTag(d), d.flagged ? html`<span class="bad">flagged case</span>` : "", d.check && d.check.verdict !== "clear" ? html`<span class="warn">${d.check.verdict === "failed" ? "not checked" : "check flagged"}</span>` : "", neverTag(d), d.shadow ? html`<span class="info">shadow</span>` : "", d.action_name || d.action, d.run_title || d.automation_id, d.status === "failed" && d.nothing_sent ? "failed · nothing sent" : d.status !== "pending" ? label(d.status) : ""]),
+      meta([cdTag(d), d.flagged ? html`<span class="bad">flagged case</span>` : "", d.check && d.check.verdict !== "clear" ? html`<span class="warn">${d.check.verdict === "failed" ? "not checked" : "check flagged"}</span>` : "", d.table_held ? html`<span class="warn">held by your rule</span>` : d.table_unread ? html`<span class="warn">could not check your rules</span>` : "", neverTag(d), d.shadow ? html`<span class="info">shadow</span>` : "", d.action_name || d.action, d.run_title || d.automation_id, d.status === "failed" && d.nothing_sent ? "failed · nothing sent" : d.status !== "pending" ? label(d.status) : ""]),
       { on: d.id === p.id, id: d.id },
     )), away]);
     wireSnoozed(rowsEl, async () => { await refresh(); await showDetail(); });
@@ -914,9 +914,9 @@ export async function renderInbox(host, params) {
   }
 
   /** Check a page again, or take a write back (#90): both name no text, and the server refuses what is not allowed. */
-  async function pageDo(d, what, done) {
+  async function pageDo(d, what, done, body) {
     try {
-      await post(`/drafts/${d.id}/${what}`);
+      await post(`/drafts/${d.id}/${what}`, body);
       toast(done, "ok");
       await refresh();
       await showDetail();
@@ -1116,7 +1116,7 @@ export async function renderInbox(host, params) {
       detail.querySelector("[data-mkdraft]")?.addEventListener("click", () => approve(d, "draft"));
       detail.querySelector("[data-stop]")?.addEventListener("click", () => stopCountdown(d));
     }
-    if (page) pg.bind(detail, d, { check: () => pageDo(d, "page-check", "Read again"), undo: () => pageDo(d, "page-undo", "Undone") });
+    if (page) pg.bind(detail, d, { check: () => pageDo(d, "page-check", "Read again"), undo: () => pageDo(d, "page-undo", "Undone"), confirm: (done) => pageDo(d, "page-undo/confirm", done ? "Marked as undone" : "Undo offered again", { done }) });
     // Send unless you stop it (#75): opening the draft where its countdown and Stop are on the page is what starts it.
     seenDo({ type: "render", id: d.id, wants: wantsPing(d) });
     if (pending && d.countdown?.state === "running") {

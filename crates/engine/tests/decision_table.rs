@@ -138,6 +138,37 @@ async fn a_row_whose_words_are_in_the_case_is_told_recorded_and_holds_an_auto_dr
     assert!(h.home.path().join("sent.log").exists(), "an auto draft no row speaks for goes on its own");
 }
 
+/// DM-F02: a draft a row holds is decided where the rule is shown: no batch, no chat button, no notification button.
+#[tokio::test]
+async fn a_draft_a_row_holds_is_never_offered_with_buttons_or_batched() {
+    let h = harness(VOTE);
+    add(&h, row(Outcome::Hold, &["vote", "lumen"], Some("log"), "Never vote +1 before the checksums are verified.")).await;
+    let id = start(&h, "[VOTE] Release Lumen 3.2.0rc1", logged(&h)).await;
+    finish(&h, &id).await;
+    let d = h.e.store().list_drafts(DraftFilter::default()).await.expect("drafts").remove(0);
+    let cache = hangar_engine::decision_table::TableCache::default();
+    assert_eq!(h.e.table_hold(&d, &cache).await, Some(hangar_engine::decision_table::TableHold::Held));
+    // The row, read now, keeps it out of a chat, with or without the note Hangar wrote on it.
+    assert_eq!(h.e.remote_refusal(&d).await, Some(hangar_core::remote::Refusal::TableHeld));
+    let unnoted = hangar_core::model::Draft { outcome: None, ..d.clone() };
+    assert_eq!(h.e.remote_refusal(&unnoted).await, Some(hangar_core::remote::Refusal::TableHeld));
+    // A draft no row speaks for is not held.
+    let other = start(&h, "[VOTE] Release Atlas 2.0.0", logged(&h)).await;
+    finish(&h, &other).await;
+    let sent = h.e.store().list_drafts(DraftFilter::default()).await.expect("drafts");
+    let free = sent.iter().find(|x| x.run_id == other).expect("the other run's draft");
+    assert_eq!(h.e.table_hold(free, &cache).await, None);
+    // A draft whose run cannot be read is "could not check", not "held by your rule", and is kept out the same.
+    let orphan = hangar_core::model::Draft { id: "ghost".into(), run_id: "no-such-run".into(), ..d.clone() };
+    assert_eq!(h.e.table_hold(&orphan, &cache).await, Some(hangar_engine::decision_table::TableHold::Unread));
+    assert!(h.e.remote_refusal(&orphan).await.is_some(), "a run that cannot be read fails closed for chats too");
+    // A stale note is display only: with its cause gone (no autopilot, a reply that names its message) it holds nothing.
+    let noted = hangar_core::model::Draft { outcome: Some("Waiting for you: autopilot is stopped (x).".into()), ..free.clone() };
+    assert_eq!(h.e.remote_refusal(&noted).await, None, "no live cause: the note keeps nothing out");
+    let approve = hangar_core::model::Draft { policy: Policy::Approve, ..noted.clone() };
+    assert_eq!(h.e.remote_refusal(&approve).await, None);
+}
+
 #[tokio::test]
 async fn never_beats_hold_and_a_row_added_while_the_run_goes_on_holds_it_too() {
     let h = harness(VOTE);

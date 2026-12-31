@@ -273,6 +273,22 @@ impl<S: crate::Scope> Engine<S> {
         lock.lock_owned().await
     }
 
+    /// Hold a page's lock as a running Undo does (tests).
+    #[doc(hidden)]
+    pub async fn hold_page_for_test(&self, kind: Provider, page: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        self.page_lock(kind, page).await
+    }
+
+    /// The lock `key` (`provider:page`) if nobody holds it now.
+    fn try_page_lock_key(&self, key: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let lock = {
+            let mut locks = self.inner.page_locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            locks.retain(|_, l| Arc::strong_count(l) > 1);
+            locks.entry(key.to_string()).or_default().clone()
+        };
+        lock.try_lock_owned().ok()
+    }
+
     /// Whether `child` sits directly under `parent`: its own answer says so, or, for a provider whose answer for a child does
     /// not name its parent (Notion), the parent is read and lists it. Never taken from a run's words.
     async fn sits_under(&self, t: &Target, child: &PageRead, parent: &str, purpose: Purpose<'_>) -> bool {
@@ -777,6 +793,12 @@ pub struct UndoView {
     /// Offered now. (Whether the page is still as Hangar left it is read when Undo is pressed.)
     pub available: bool,
     pub done: bool,
+    /// An earlier Undo was cut off before it asked the connector for anything, so the page is as Hangar left it and
+    /// Undo is offered again.
+    pub cut_off: bool,
+    /// An Undo asked the connector and could not be confirmed: the owner says whether the page was taken back
+    /// (`Engine::settle_page_undo`).
+    pub unconfirmed: bool,
     /// When Undo is no longer offered.
     pub until: chrono::DateTime<chrono::Utc>,
     pub reason: Option<String>,
@@ -896,7 +918,7 @@ impl Engine {
             let until = r.at + chrono::Duration::days(page::UNDO_DAYS);
             let undo = if r.undo.as_deref() == Some("done") {
                 "undone".to_string()
-            } else if r.undo.is_some() {
+            } else if r.undo.as_deref().is_some_and(|u| u != "cut_off") {
                 "an undo is running, or could not be confirmed: check the page".to_string()
             } else if w.and_then(|w| w.written.as_ref()).is_none() || r.after_hash.is_none() {
                 "no Undo: the write was not read back".to_string()
@@ -1002,6 +1024,14 @@ impl Engine {
         let until = written.at + chrono::Duration::days(page::UNDO_DAYS);
         let row = self.inner.store.page_write(&d.id).await.ok().flatten();
         let done = row.as_ref().is_some_and(|r| r.undo.as_deref() == Some("done"));
+        let state = row.as_ref().and_then(|r| r.undo.as_deref());
+        // `calling` stays set through the live Undo's read-back: it is only unconfirmed once nothing in this process works
+        // on the page any more.
+        let running = match &row {
+            Some(r) if state == Some("calling") => self.try_page_lock_key(&format!("{}:{}", r.provider, r.page_id)).is_none(),
+            _ => false,
+        };
+        let (cut_off, unconfirmed) = (state == Some("cut_off"), state == Some("calling") && !running);
         let reason = if done {
             Some("undone".to_string())
         } else if d.status != DraftStatus::Sent {
@@ -1010,14 +1040,23 @@ impl Engine {
             Some(why.clone())
         } else if row.is_none() {
             Some("Hangar has no record of this write".into())
-        } else if row.as_ref().is_some_and(|r| r.undo.is_some()) {
-            Some("an undo is running, or could not be confirmed: check the page".into())
+        } else if unconfirmed {
+            Some("Hangar could not confirm the Undo: look at the page and say what you see".into())
+        } else if state.is_some_and(|u| u != "cut_off") {
+            Some("an undo is running: check the page if it does not finish".into())
         } else if self.now() > until {
             Some(format!("Undo is offered for {} days, and that time is over", page::UNDO_DAYS))
         } else {
             None
         };
-        Some(UndoView { available: reason.is_none(), done, until, reason })
+        Some(UndoView {
+            available: reason.is_none(),
+            done,
+            cut_off: cut_off && reason.is_none(),
+            unconfirmed: unconfirmed && !done,
+            until,
+            reason,
+        })
     }
 
     /// Take back a write: Undo, claimed once, for [`page::UNDO_DAYS`] days and only while the page is as Hangar left it.
@@ -1136,6 +1175,15 @@ impl Engine {
             Ok(None) => return Err(release("the connector cannot take this write back".into()).await),
             Err(e) => return Err(release(e).await),
         };
+        // The call is handed over from here: a stop from now on may have touched the page, so the claim is marked, and
+        // only a claim without this mark is released by itself (`release_cut_off_page_undos`).
+        match self.inner.store.mark_page_undo_calling(id).await {
+            Ok(true) => {}
+            Ok(false) => return Err(EngineError::Conflict("this write was already undone, or is being undone".into())),
+            Err(e) => {
+                return Err(release(format!("Hangar could not record that the undo was about to start ({e}); it was not touched")).await);
+            }
+        }
         let s = self.pinned_as(purpose("page-undo", "Undo a page write for Hangar"), vec![planned], 0.5).await;
         let ran = s.approved.first().copied().unwrap_or(false);
         let log_lost = s.log_lost;
@@ -1181,16 +1229,65 @@ impl Engine {
         if !proven {
             return Err(unconfirmed());
         }
-        if let Err(e) = self.inner.store.finish_page_undo(id, true).await {
-            tracing::warn!("the undo of {id} happened, but its record could not be finished: {e}");
+        match self.inner.store.finish_page_undo(id, true).await {
+            Ok(true) => {}
+            // The record was settled meanwhile (the owner's word): it is noted and audited once, by whoever settled it.
+            Ok(false) => return Ok(self.inner.store.get_draft(id).await.unwrap_or(d)),
+            Err(e) => tracing::warn!("the undo of {id} happened, but its record could not be finished: {e}"),
         }
         self.audit("me", "draft.page_undone", format!("draft:{id}"), json!({ "action": d.action, "page": written.page_id })).await;
-        let mut d = d;
+        Ok(self.note_page_undone(d).await)
+    }
+
+    /// Write "Undone on …" onto a draft whose page was taken back.
+    async fn note_page_undone(&self, mut d: Draft) -> Draft {
         let note = format!(" Undone on {}.", self.now().format("%-d %B"));
         d.outcome = Some(format!("{}{note}", d.outcome.as_deref().unwrap_or_default()));
         let _ = self.inner.store.update_draft(d.clone(), DraftStatus::Sent).await;
+        self.inner.bus.publish("draft", Some(&d.id));
+        d
+    }
+
+    /// The owner's word on an Undo Hangar could not confirm (its call was handed over, then Hangar could not read the
+    /// page to check): `undone`, or not, and then Undo is offered again. A compare-and-set on the `calling` mark, so
+    /// it is refused when the Undo was settled another way meanwhile. Audited either way.
+    pub async fn settle_page_undo(&self, id: &str, undone: bool) -> Result<Draft> {
+        let d = self.inner.store.get_draft(id).await?;
+        let row =
+            self.inner.store.page_write(id).await?.ok_or_else(|| EngineError::Conflict("Hangar has no record of this write".into()))?;
+        // An Undo still reading the page back holds its lock: the owner's word would race it.
+        let Some(_idle) = self.try_page_lock_key(&format!("{}:{}", row.provider, row.page_id)) else {
+            return Err(EngineError::Conflict("an Undo is running on this page: wait for it to finish".into()));
+        };
+        if !self.inner.store.settle_unconfirmed_page_undo(id, undone).await? {
+            return Err(EngineError::Conflict("this Undo is not waiting for your word any more: look at the draft again".into()));
+        }
+        let action = if undone { "draft.page_undo_confirmed" } else { "draft.page_undo_denied" };
+        self.audit("me", action, format!("draft:{id}"), json!({ "action": d.action, "page": row.page_id })).await;
+        if undone {
+            return Ok(self.note_page_undone(d).await);
+        }
         self.inner.bus.publish("draft", Some(id));
         Ok(d)
+    }
+
+    /// A claim on an Undo that never reached its call (a stop between the claim and the call, so the page was not
+    /// touched) goes back to being offered. A claim whose page is being worked on in this process is left alone; one
+    /// marked `calling` is the owner's to settle (`settle_page_undo`). Run at startup and on every tick; returns how
+    /// many were released.
+    pub async fn release_cut_off_page_undos(&self) -> usize {
+        let Ok(claimed) = self.inner.store.claimed_page_undos().await else { return 0 };
+        let mut released = 0;
+        for (draft, provider, page) in claimed {
+            // The undo holds the page's lock from before its claim to its end: a lock nobody holds is a claim nobody runs.
+            let Some(_idle) = self.try_page_lock_key(&format!("{provider}:{page}")) else { continue };
+            if self.inner.store.release_cut_off_page_undo(&draft).await.unwrap_or(false) {
+                released += 1;
+                self.audit("hangar", "draft.page_undo_released", format!("draft:{draft}"), json!({ "page": page })).await;
+                self.inner.bus.publish("draft", Some(&draft));
+            }
+        }
+        released
     }
 
     /// The pages' text kept for a diff and for Undo is dropped when its time is over: the owner's page content is not
@@ -1224,6 +1321,9 @@ mod tests {
         let held = e.page_lock(Provider::Notion, "a").await;
         let waiting = tokio::time::timeout(Duration::from_millis(50), e.page_lock(Provider::Notion, "a")).await;
         assert!(waiting.is_err(), "the page is held: a second writer waits");
+        // A claimed Undo whose page is held is one that is running: the check for a cut-off claim sees the lock held.
+        assert!(e.try_page_lock_key("notion:a").is_none());
+        assert!(e.try_page_lock_key("notion:other").is_some());
         // Another page, another provider's page of the same id: not held back.
         drop(e.page_lock(Provider::Notion, "b").await);
         drop(e.page_lock(Provider::Confluence, "a").await);

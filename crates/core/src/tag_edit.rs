@@ -55,7 +55,8 @@ pub fn top_entry(src: &str, key: &str) -> Option<String> {
 }
 
 /// Set (or, with `None`, remove) the top-level `key:` entry, replacing its
-/// whole value whether written in flow or block form. `entry` is the full
+/// whole value whether written in flow or block form. A removed entry's comments are the owner's: they stay, flush
+/// left, where the entry was. `entry` is the full
 /// replacement text (one or more lines, starting with `key:`). A new entry goes
 /// after the first of `after` that exists (and its continuation lines), else at
 /// the end of the document.
@@ -73,7 +74,8 @@ pub fn set_top_entry(src: &str, key: &str, entry: Option<&str>, after: &[&str]) 
         while end > start + 1 && lines[end - 1].trim().is_empty() {
             end -= 1;
         }
-        lines.splice(start..end, new_lines);
+        let kept: Vec<String> = if entry.is_none() { comments_of(&lines[start..end]) } else { Vec::new() };
+        lines.splice(start..end, new_lines.into_iter().chain(kept));
     } else if !new_lines.is_empty() {
         let anchor = after.iter().find_map(|k| lines.iter().position(|l| is_top_key(l, k)));
         let at = anchor.map_or(lines.len(), |i| {
@@ -97,6 +99,70 @@ pub fn set_top_entry(src: &str, key: &str, entry: Option<&str>, after: &[&str]) 
     let mut out = lines.join("\n");
     if had_newline || src.is_empty() {
         out.push('\n');
+    }
+    out
+}
+
+/// The comment after the value on a line, if any: a `#` that follows a space and sits outside quotes (a `\"` in
+/// double quotes and a doubled `\'\'` in single quotes are part of the text, not the end of it).
+fn trailing_comment(line: &str) -> Option<&str> {
+    let mut quote: Option<char> = None;
+    let mut prev = ' ';
+    let mut chars = line.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (Some('"'), '\\') => {
+                chars.next();
+            }
+            (Some('\''), '\'') if chars.peek().is_some_and(|(_, n)| *n == '\'') => {
+                chars.next();
+            }
+            (None, '"' | '\'') if prev.is_whitespace() || matches!(prev, ':' | '[' | ',' | '-' | '{') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            (None, '#') if prev.is_whitespace() => return Some(&line[i..]),
+            _ => {}
+        }
+        prev = c;
+    }
+    None
+}
+
+/// Whether a line opens a block scalar: a `|` or `>` indicator directly after `key:` or `- ` (the lines indented deeper
+/// that follow are text, not YAML).
+fn opens_block_scalar(line: &str) -> bool {
+    let code = trailing_comment(line).map_or(line, |c| &line[..line.len() - c.len()]).trim_end();
+    let Some((before, last)) = code.rsplit_once(char::is_whitespace) else { return false };
+    let mut ch = last.chars();
+    let indicator = matches!(ch.next(), Some('|' | '>')) && ch.all(|c| matches!(c, '+' | '-' | '0'..='9'));
+    let before = before.trim_end();
+    indicator
+        && (before.ends_with(':')
+            || before.ends_with('-') && (before.len() == 1 || before[..before.len() - 1].ends_with(char::is_whitespace)))
+}
+
+/// The comments of an entry's lines (its key line, then its value): the one after its key, if any, and each comment
+/// line inside, flush left. A `#` inside quotes, and the lines of a `|` or `>` block, are text, not comments.
+fn comments_of(entry: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let mut block: Option<usize> = None;
+    for (n, line) in entry.iter().enumerate() {
+        if let Some(parent) = block {
+            if line.trim().is_empty() || indent(line) > parent {
+                continue;
+            }
+            block = None;
+        }
+        if n == 0 {
+            if let Some(c) = trailing_comment(line) {
+                out.push(c.to_string());
+            }
+        } else if line.trim_start().starts_with('#') {
+            out.push(line.trim().to_string());
+        }
+        if opens_block_scalar(line) {
+            block = Some(if n == 0 { 0 } else { indent(line) });
+        }
     }
     out
 }

@@ -46,6 +46,11 @@ pub struct DraftView {
     /// Hangar refused it (its contract, or where it goes): it never waited
     /// for a decision.
     refused: bool,
+    /// A row of the owner's decision table holds it: it stays out of batches and is never offered with buttons, and
+    /// the list tags it "held by your rule". Not part of `seen`.
+    table_held: bool,
+    /// Whether a row holds it could not be read (the list tags it "could not check your rules").
+    table_unread: bool,
     /// The latest a snooze of this draft may end (#50): its earliest deadline, when it has one and it is ahead.
     snooze_limit: Option<chrono::DateTime<chrono::Utc>>,
     /// Telegram and Slack (#43): why it is Inbox only, where it was decided, where it is offered.
@@ -70,9 +75,10 @@ pub async fn list(State(e): State<Engine>, Query(q): Query<DraftQuery>) -> ApiRe
         })
         .await?;
     let drafts = if q.include_snoozed { drafts } else { e.awake_drafts(drafts).await };
+    let tables = hangar_engine::decision_table::TableCache::default();
     let mut out = Vec::with_capacity(drafts.len());
     for d in drafts {
-        out.push(view(&e, d).await);
+        out.push(view(&e, d, &tables).await);
     }
     Ok(Json(out))
 }
@@ -80,16 +86,19 @@ pub async fn list(State(e): State<Engine>, Query(q): Query<DraftQuery>) -> ApiRe
 /// One draft by id, whatever its age or status (a link to an old draft must not depend on the list's cap).
 pub async fn get(State(e): State<Engine>, Path(id): Path<String>) -> ApiResult<DraftView> {
     let d = e.store().get_draft(&id).await?;
-    Ok(Json(view(&e, d).await))
+    Ok(Json(view(&e, d, &hangar_engine::decision_table::TableCache::default()).await))
 }
 
 /// One draft as the Inbox shows it.
-async fn view(e: &Engine, d: Draft) -> DraftView {
+async fn view(e: &Engine, d: Draft, tables: &hangar_engine::decision_table::TableCache) -> DraftView {
     let run_title = e.store().get_run(&d.run_id).await.ok().map(|r| r.title);
     let shown = e.draft_shown(&d).await;
     let snooze_limit =
         if d.status == DraftStatus::Pending { e.draft_deadline(&d).await.filter(|at| *at > chrono::Utc::now()) } else { None };
+    let hold = if d.status == DraftStatus::Pending { e.table_hold(&d, tables).await } else { None };
     DraftView {
+        table_held: hold == Some(hangar_engine::decision_table::TableHold::Held),
+        table_unread: hold == Some(hangar_engine::decision_table::TableHold::Unread),
         snooze_limit,
         countdown: e.countdown_view(&d).await,
         page: e.page_view(&d).await,
@@ -117,11 +126,12 @@ pub struct GroupView {
 
 /// The drafts that may be decided together, computed now: nothing is stored.
 pub async fn groups(State(e): State<Engine>) -> ApiResult<Vec<GroupView>> {
+    let tables = hangar_engine::decision_table::TableCache::default();
     let mut out = vec![];
     for g in e.draft_groups().await? {
         let mut drafts = Vec::with_capacity(g.drafts.len());
         for (d, _) in g.drafts {
-            drafts.push(view(&e, d).await);
+            drafts.push(view(&e, d, &tables).await);
         }
         out.push(GroupView {
             action_name: e.registry().actions.get(&g.action).map(|a| a.name.clone()),
@@ -195,6 +205,18 @@ pub async fn undo(State(e): State<Engine>, Path(id): Path<String>) -> ApiResult<
 /// Take back a page Hangar wrote (#90): for 7 days, once, and only while the page is as Hangar left it.
 pub async fn page_undo(State(e): State<Engine>, Path(id): Path<String>) -> ApiResult<Draft> {
     Ok(Json(e.undo_page(&id).await?.without_page_text()))
+}
+
+#[derive(Deserialize)]
+pub struct UndoWord {
+    /// What the owner sees on the page: it is taken back (`true`) or it is not.
+    done: bool,
+}
+
+/// The owner's word on an Undo Hangar could not confirm ("It is undone" / "It is not undone", #108 CR-F02): decides
+/// only an Undo still waiting for it, and is audited.
+pub async fn page_undo_confirm(State(e): State<Engine>, Path(id): Path<String>, Json(w): Json<UndoWord>) -> ApiResult<Draft> {
+    Ok(Json(e.settle_page_undo(&id, w.done).await?.without_page_text()))
 }
 
 /// Read the page of a draft waiting for a decision again (#90): one that could not be read, or one that changed.

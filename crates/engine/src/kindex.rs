@@ -1208,16 +1208,50 @@ pub fn prefetch(spec_path: &Path, words: &str, now: chrono::DateTime<chrono::Utc
 /// How much text before a `find` match a window shows, for its context (the comment above a constant, a heading).
 const FIND_BEFORE: usize = 512;
 
+/// The most characters of a `find` needle that count: a longer one is cut (a section is searched once, in time linear
+/// in its length, whatever the needle).
+pub(crate) const MAX_FIND: usize = 200;
+
 /// The byte offset of the first place `needle` appears in `hay` at or after `from`, letter case aside (each letter
-/// compared by the first letter of its lowercase, so offsets stay the text's own); `None` when it does not.
+/// compared by the first letter of its lowercase, so offsets stay the text's own); `None` when it does not. The needle
+/// is cut to [`MAX_FIND`] characters and the search is linear (Knuth-Morris-Pratt).
 fn find_from(hay: &str, needle: &str, from: usize) -> Option<usize> {
     let low = |c: char| c.to_lowercase().next().unwrap_or(c);
-    let n: Vec<char> = needle.chars().map(low).collect();
-    let first = *n.first()?;
-    hay.char_indices()
-        .filter(|(i, c)| *i >= from && low(*c) == first)
-        .find(|(i, _)| hay[*i..].chars().map(low).take(n.len()).eq(n.iter().copied()))
-        .map(|(i, _)| i)
+    let n: Vec<char> = needle.chars().take(MAX_FIND).map(low).collect();
+    if n.is_empty() {
+        return None;
+    }
+    // fail[i]: the length of the longest proper prefix of n[..=i] that is also its suffix.
+    let mut fail = vec![0usize; n.len()];
+    let mut k = 0;
+    for i in 1..n.len() {
+        while k > 0 && n[i] != n[k] {
+            k = fail[k - 1];
+        }
+        if n[i] == n[k] {
+            k += 1;
+        }
+        fail[i] = k;
+    }
+    let mut k = 0;
+    let mut starts: std::collections::VecDeque<usize> = std::collections::VecDeque::with_capacity(n.len() + 1);
+    for (i, c) in hay.char_indices().filter(|(i, _)| *i >= from) {
+        starts.push_back(i);
+        if starts.len() > n.len() {
+            starts.pop_front();
+        }
+        let c = low(c);
+        while k > 0 && c != n[k] {
+            k = fail[k - 1];
+        }
+        if c == n[k] {
+            k += 1;
+        }
+        if k == n.len() {
+            return starts.front().copied();
+        }
+    }
+    None
 }
 
 /// One line of a model's own text, for a note (never pack text).
@@ -1609,6 +1643,19 @@ fn advice(kind: hangar_confine::gitguard::Withheld) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn find_from_cuts_the_needle_and_stays_linear() {
+        // A section of 'a's and a needle of 'a's ending in 'b': quadratic search would take minutes.
+        let hay = "a".repeat(2_000_000);
+        let needle = format!("{}b", "a".repeat(10_000));
+        let t = std::time::Instant::now();
+        // Cut to 200 characters the needle is all 'a's: it matches at the start.
+        assert_eq!(super::find_from(&hay, &needle, 0), Some(0));
+        assert_eq!(super::find_from(&hay, &format!("{}b", "a".repeat(150)), 0), None);
+        assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+        assert_eq!(super::find_from("xxabxxaab", "aab", 0), Some(6), "a partial match restarts");
+    }
+
     #[test]
     fn find_from_is_case_blind_and_keeps_byte_offsets_beyond_ascii() {
         assert_eq!(super::find_from("Alpha beta GAMMA", "gamma", 0), Some(11));

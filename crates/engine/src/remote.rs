@@ -401,6 +401,25 @@ impl<S: crate::Scope> Engine<S> {
         {
             return Some(Refusal::Unchecked);
         }
+        // A row of the owner's decision table holds it, as it stands now: never a button for a draft the owner's own
+        // rule keeps (a row added after the draft was made counts; a run or case that cannot be read fails closed).
+        match self.table_holds(d).await {
+            Some(crate::decision_table::Stop::Row(_)) => return Some(Refusal::TableHeld),
+            Some(crate::decision_table::Stop::Unreadable) => return Some(Refusal::TableUnread),
+            None => {}
+        }
+        // An automatic send held because delivering it would search the mailbox for the message (nobody has seen which
+        // one) keeps its policy `auto`: no button for it. A draft the owner's policy already sends to them (approve) is
+        // theirs to approve wherever they read it.
+        if d.policy != hangar_core::enums::Policy::Approve && crate::drafts::searches_for_message(&reg, d) {
+            return Some(Refusal::SearchesMail);
+        }
+        // As a batch does: only a draft whose own policy is approve, and whose action is not never now, is offered.
+        // (An automatic send that waits for the owner keeps its own policy `auto`, and its "Approval needed" alert is
+        // offered with buttons: each live cause that matters is checked above, so the draft's own policy is not.)
+        if reg.policy_now_of(&d.automation_id, &d.action) == Some(hangar_core::enums::Policy::Never) {
+            return Some(Refusal::Policy);
+        }
         None
     }
 

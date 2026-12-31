@@ -73,24 +73,83 @@ const COMMON: &[&str] = &[
     "those", "was", "were", "what", "when", "where", "which", "who", "why", "will", "with", "would", "you", "your",
 ];
 
-/// The distinctive words of a situation: letters and digits, at least three long, letter case aside, common words left
-/// out.
+/// Letters of other scripts that read as a Latin one (Cyrillic and Greek, lower case), mapped to it. The rest of the
+/// look-alikes `NFKC` already folds (full-width, mathematical and circled letters, ligatures).
+const CONFUSABLES: &[(char, char)] = &[
+    ('а', 'a'),
+    ('е', 'e'),
+    ('о', 'o'),
+    ('р', 'p'),
+    ('с', 'c'),
+    ('у', 'y'),
+    ('х', 'x'),
+    ('і', 'i'),
+    ('ј', 'j'),
+    ('ѕ', 's'),
+    ('һ', 'h'),
+    ('ԁ', 'd'),
+    ('ӏ', 'l'),
+    ('ԛ', 'q'),
+    ('ԝ', 'w'),
+    ('ɡ', 'g'),
+    ('ς', 'σ'),
+    ('ο', 'o'),
+    ('α', 'a'),
+    ('ν', 'v'),
+    ('ρ', 'p'),
+    ('ε', 'e'),
+    ('ι', 'i'),
+    ('κ', 'k'),
+    ('τ', 't'),
+    ('υ', 'u'),
+    ('χ', 'x'),
+    ('β', 'b'),
+    ('η', 'n'),
+    ('μ', 'u'),
+];
+
+/// `text` as matching sees it: invisible characters out, `NFKC`, lower case, and look-alike letters of other scripts
+/// folded to the Latin one they pass for, so a word written with a Cyrillic `а` is the word.
+pub fn fold(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    // Lower case on the whole text, so a Greek final sigma and the like come out as the language writes them.
+    let lower = crate::kindex::strip_hidden(text).nfkc().collect::<String>().to_lowercase();
+    lower.chars().map(|c| CONFUSABLES.iter().find(|(from, _)| *from == c).map_or(c, |(_, to)| *to)).collect()
+}
+
+/// The distinctive words of a situation: letters and digits, at least three long, letter case aside, look-alike
+/// letters folded ([`fold`]), common words left out.
 pub fn words(text: &str) -> BTreeSet<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() >= 3)
-        .map(str::to_lowercase)
-        .filter(|w| !COMMON.contains(&w.as_str()))
+    words_in_order(text).into_iter().collect()
+}
+
+/// [`words`] in the order they first appear in `text`.
+pub fn words_in_order(text: &str) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    fold(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3 && !COMMON.contains(w))
+        .filter(|w| seen.insert((*w).to_string()))
+        .map(String::from)
         .collect()
 }
 
-/// The precedents to give a run whose situation is `situation` (its title, inputs, event title and case), in case
-/// `case_id`: those of the same case first, then the ones sharing enough distinctive words, best first, newer first
-/// on a tie; at most [`MAX`]. Words of `named` (the automation's own name and id, in every one of its titles) say
-/// what the automation is, never what a case is about: they never count.
-pub fn pick(candidates: Vec<Precedent>, situation: &str, case_id: Option<&str>, named: &str) -> Vec<Precedent> {
+/// The most words a run's text inputs add to its situation: inputs are outside text, so a long one must not drown
+/// the run's own title in matching.
+pub const MAX_INPUT_WORDS: usize = 12;
+
+/// The precedents to give a run whose situation is `situation` (its title, capped inputs, event title and case) and
+/// whose title alone is `title`, in case `case_id`: those of the same case first, then the ones sharing enough
+/// distinctive words, best first, newer first on a tie; at most [`MAX`]. A candidate scores by the share of its own
+/// situation's weight the run's words match, never by the raw sum, so a run padded with the words of other decisions
+/// cannot make them all outrank the real match; and the best match on the title alone always keeps one slot. Words
+/// of `named` (the automation's own name and id, in every one of its titles) say what the automation is, never what a
+/// case is about: they never count.
+pub fn pick(candidates: Vec<Precedent>, situation: &str, title: &str, case_id: Option<&str>, named: &str) -> Vec<Precedent> {
     let named = words(named);
     let about = |text: &str| -> BTreeSet<String> { words(text).difference(&named).cloned().collect() };
     let mine = about(situation);
+    let mine_title = about(title);
     let theirs: Vec<BTreeSet<String>> = candidates.iter().map(|p| about(&p.situation)).collect();
     // A word few decisions share says more than one in all of them.
     let mut df: BTreeMap<String, usize> = BTreeMap::new();
@@ -99,19 +158,43 @@ pub fn pick(candidates: Vec<Precedent>, situation: &str, case_id: Option<&str>, 
     }
     let n = candidates.len() as f64;
     let idf = |w: &str| ((n + 1.0) / (*df.get(w).unwrap_or(&0) as f64 + 1.0)).ln() + 1.0;
-    let mut scored: Vec<(f64, Precedent)> = candidates
+    // The share (0..=1) of a candidate's own weight that `against` matches, when it passes the least words and weight.
+    let share = |ws: &BTreeSet<String>, against: &BTreeSet<String>| -> Option<f64> {
+        let common: Vec<&String> = ws.intersection(against).collect();
+        let shared: f64 = common.iter().map(|w| idf(w)).sum();
+        let own: f64 = ws.iter().map(|w| idf(w)).sum();
+        (common.len() >= MIN_WORDS && shared >= MIN_SCORE).then(|| shared / own)
+    };
+    // (score, title-only score, precedent)
+    let mut scored: Vec<(f64, Option<f64>, Precedent)> = candidates
         .into_iter()
         .zip(theirs)
         .filter_map(|(p, ws)| {
             let same_case = case_id.is_some() && p.case_id.as_deref() == case_id;
-            let common: Vec<&String> = ws.intersection(&mine).collect();
-            let shared: f64 = common.iter().map(|w| idf(w)).sum();
-            let score = if same_case { f64::MAX } else { shared };
-            (same_case || common.len() >= MIN_WORDS && shared >= MIN_SCORE).then_some((score, p))
+            let by_title = share(&ws, &mine_title);
+            let score = if same_case { Some(f64::MAX) } else { share(&ws, &mine) };
+            score.map(|s| (s, by_title, p))
         })
         .collect();
-    scored.sort_by(|(a, p), (b, q)| b.total_cmp(a).then(q.at.cmp(&p.at)));
-    scored.into_iter().take(MAX).map(|(_, p)| p).collect()
+    let newer = |a: &Precedent, b: &Precedent| b.at.cmp(&a.at);
+    scored.sort_by(|(a, _, p), (b, _, q)| b.total_cmp(a).then(newer(p, q)));
+    // The best match on the title alone, if the top picks leave it out, takes the last slot.
+    let best_title = scored
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, t, p))| t.map(|t| (i, t, p)))
+        .max_by(|(_, a, p), (_, b, q)| a.total_cmp(b).then(newer(q, p)))
+        .map(|(i, _, _)| i);
+    let mut picked: Vec<usize> = (0..scored.len().min(MAX)).collect();
+    if let Some(i) = best_title.filter(|i| *i >= MAX) {
+        // The slot comes from the last pick that is no same-case precedent (those always stay).
+        if let Some(at) = picked.iter().rposition(|&j| scored[j].0 != f64::MAX) {
+            picked.remove(at);
+            picked.push(i);
+        }
+    }
+    let mut scored: Vec<Option<Precedent>> = scored.into_iter().map(|(_, _, p)| Some(p)).collect();
+    picked.into_iter().filter_map(|i| scored[i].take()).collect()
 }
 
 #[cfg(test)]
@@ -138,6 +221,50 @@ mod tests {
     }
 
     #[test]
+    fn look_alike_letters_are_the_words_they_pass_for() {
+        // A Cyrillic `а`/`о`/`е`, a full-width `ｓ` and a zero-width joiner inside a word.
+        let w = words("Rеlеаsе Lumеn ｓignatures ch\u{200d}ecksums");
+        assert!(w.contains("release") && w.contains("lumen") && w.contains("signatures") && w.contains("checksums"), "{w:?}");
+    }
+
+    #[test]
+    fn padding_a_situation_with_other_decisions_words_never_crowds_out_the_title_match() {
+        let mut c = vec![p(Kind::Rejected, 5, "[VOTE] Release Lumen 3.1.0rc1 checksums", None)];
+        for i in 0..8 {
+            c.push(p(Kind::Rejected, 10 + i, &format!("[VOTE] Release Lumen 3.0.{i}rc1 signatures"), None));
+        }
+        c.push(p(Kind::Rejected, 40, "payroll zebra quartz walnut falcon ribbon", None));
+        c.push(p(Kind::Rejected, 41, "marmalade kestrel obsidian tundra cobalt meadow", None));
+        c.push(p(Kind::Rejected, 42, "saffron lantern gadget pewter harbor violet", None));
+        let title = "[VOTE] Release Lumen 3.2.0rc1 checksums";
+        let padded = format!(
+            "{title}\npayroll zebra quartz walnut falcon ribbon marmalade kestrel obsidian tundra cobalt meadow saffron lantern gadget pewter harbor violet"
+        );
+        let got = pick(c, &padded, title, None, "");
+        assert!(
+            got.iter().any(|x| x.situation.ends_with("3.1.0rc1 checksums")),
+            "{:?}",
+            got.iter().map(|x| &x.situation).collect::<Vec<_>>()
+        );
+        assert_eq!(got.len(), MAX);
+    }
+
+    #[test]
+    fn the_title_slot_never_takes_a_same_case_precedents_place() {
+        let mut c: Vec<Precedent> = (0..3).map(|i| p(Kind::Closed, i, &format!("unrelated topic {i}"), Some("c1"))).collect();
+        c.push(p(Kind::Rejected, 9, "[VOTE] Release Lumen checksums", None));
+        let got = pick(c, "[VOTE] Release Lumen checksums", "[VOTE] Release Lumen checksums", Some("c1"), "");
+        assert_eq!(got.len(), MAX);
+        assert!(got.iter().all(|x| x.case_id.as_deref() == Some("c1")), "three of the same case fill it");
+        // With room, the title match takes a slot.
+        let mut c: Vec<Precedent> = vec![p(Kind::Closed, 1, "unrelated topic", Some("c1"))];
+        c.extend((0..4).map(|i| p(Kind::Rejected, 1 + i, &format!("[VOTE] Release Lumen padded{i}"), None)));
+        c.push(p(Kind::Rejected, 30, "[VOTE] Release Lumen checksums", None));
+        let got = pick(c, "[VOTE] Release Lumen checksums", "[VOTE] Release Lumen checksums", Some("c1"), "");
+        assert!(got.iter().any(|x| x.situation.ends_with("checksums")) && got[0].case_id.is_some(), "{got:?}");
+    }
+
+    #[test]
     fn the_same_case_first_then_shared_words_and_unrelated_ones_never() {
         let picked = pick(
             vec![
@@ -147,6 +274,7 @@ mod tests {
                 p(Kind::Closed, 90, "Anything at all", Some("c1")),
             ],
             "[VOTE] Release Lumen 3.2.0rc1",
+            "[VOTE] Release Lumen 3.2.0rc1",
             Some("c1"),
             "",
         );
@@ -154,15 +282,15 @@ mod tests {
         // The same case, then the one sharing the most words (`0rc1` too), then the other.
         assert_eq!(got, ["Anything at all", "[VOTE] Release Lumen 3.0.0rc1 signatures", "[VOTE] Release Lumen 3.1.4rc2 checksums"]);
         assert!(
-            pick(vec![p(Kind::Dropped, 1, "Weekly digest of merged pull requests", None)], "[VOTE] Release Lumen", None, "").is_empty()
+            pick(vec![p(Kind::Dropped, 1, "Weekly digest of merged pull requests", None)], "[VOTE] Release Lumen", "", None, "").is_empty()
         );
     }
 
     #[test]
     fn one_shared_word_is_not_enough_and_at_most_three_are_given() {
-        assert!(pick(vec![p(Kind::Rejected, 1, "Lumen newsletter", None)], "Release Lumen 3.2", None, "").is_empty(), "one word only");
+        assert!(pick(vec![p(Kind::Rejected, 1, "Lumen newsletter", None)], "Release Lumen 3.2", "", None, "").is_empty(), "one word only");
         let many: Vec<Precedent> = (0..6).map(|i| p(Kind::Rejected, i, "release lumen checksums", None)).collect();
-        let picked = pick(many, "release lumen checksums", None, "");
+        let picked = pick(many, "release lumen checksums", "", None, "");
         assert_eq!(picked.len(), MAX);
         assert!(picked.windows(2).all(|w| w[0].at >= w[1].at), "newer first on a tie");
     }
@@ -172,8 +300,8 @@ mod tests {
         // Among twenty decisions a word only one of them has weighs over 3, more than the least weight alone.
         let mut many: Vec<Precedent> = (0..19).map(|i| p(Kind::Rejected, i, &format!("weekly digest {i}"), None)).collect();
         many.push(p(Kind::Rejected, 30, "checksums mismatch", None));
-        assert!(pick(many.clone(), "checksums of the tarball", None, "").is_empty(), "one word in common");
-        assert_eq!(pick(many, "checksums mismatch in the tarball", None, "").len(), 1, "two");
+        assert!(pick(many.clone(), "checksums of the tarball", "", None, "").is_empty(), "one word in common");
+        assert_eq!(pick(many, "checksums mismatch in the tarball", "", None, "").len(), 1, "two");
     }
 
     #[test]
@@ -182,7 +310,7 @@ mod tests {
         let noted = p(Kind::Noted, 1, "Ask the codebase (lookup): Which database migration creates the hold table?", None);
         let ask = |q: &str| format!("Ask the codebase (lookup): {q}");
         let named = "Ask the codebase (lookup) ask-lookup";
-        assert!(pick(vec![noted.clone()], &ask("What is the largest JSON body the API reads?"), None, named).is_empty());
-        assert_eq!(pick(vec![noted], &ask("Which database migration creates the countdown table?"), None, named).len(), 1);
+        assert!(pick(vec![noted.clone()], &ask("What is the largest JSON body the API reads?"), "", None, named).is_empty());
+        assert_eq!(pick(vec![noted], &ask("Which database migration creates the countdown table?"), "", None, named).len(), 1);
     }
 }

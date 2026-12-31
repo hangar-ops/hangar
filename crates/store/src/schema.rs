@@ -1000,6 +1000,12 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE drafts ADD COLUMN draft_check TEXT;
     "#,
+    // 63: A page Undo claimed before the `calling` mark existed (#108 CR-F02) may have asked the connector: it is
+    // marked `calling`, so Hangar shows "could not confirm" and never asks twice on its own, instead of treating it
+    // as cut off before its call.
+    r#"
+    UPDATE page_writes SET undo = 'calling' WHERE undo = 'claimed';
+    "#,
 ];
 
 /// Bring the schema up to date. Two processes opening one old home at once: each migration runs in an
@@ -1643,6 +1649,32 @@ mod tests {
         }
         c.pragma_update(None, "user_version", last as i64).expect("version");
         last
+    }
+
+    /// #108 CR-F02: an Undo claimed by an older Hangar becomes `calling`, never a cut-off one that is offered again.
+    #[test]
+    fn a_page_undo_claimed_before_the_calling_mark_is_taken_as_called() {
+        let mut c = Connection::open_in_memory().expect("open");
+        c.pragma_update(None, "foreign_keys", false).expect("no foreign keys");
+        let before = 62;
+        assert!(MIGRATIONS[before].contains("'calling'"), "migration 63 is the one for undo marks: renumber this test if it moves");
+        for sql in &MIGRATIONS[..before] {
+            c.execute_batch(sql).expect("older schema");
+        }
+        c.pragma_update(None, "user_version", before as i64).expect("version");
+        for (d, undo) in [("a", Some("claimed")), ("b", None), ("c", Some("done"))] {
+            c.execute(
+                "INSERT INTO page_writes (draft_id, action, provider, page_id, created, at, undo) VALUES (?1, 'n', 'notion', ?1, 0, '2026-12-01T10:00:00Z', ?2)",
+                rusqlite::params![d, undo],
+            )
+            .expect("row");
+        }
+        migrate(&mut c).expect("migrates");
+        let got: Vec<Option<String>> = ["a", "b", "c"]
+            .iter()
+            .map(|d| c.query_row("SELECT undo FROM page_writes WHERE draft_id = ?1", [d], |r| r.get(0)).expect("row"))
+            .collect();
+        assert_eq!(got, [Some("calling".to_string()), None, Some("done".to_string())]);
     }
 
     #[test]

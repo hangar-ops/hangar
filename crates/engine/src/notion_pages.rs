@@ -106,6 +106,45 @@ fn names_a_notion_address(text: &str) -> bool {
     after_slashes || as_a_word
 }
 
+/// Whether a link target is a full address: `http://`, `https://` (with the slashes) or `mailto:`.
+fn full_address(target: &str) -> bool {
+    let t = target.trim().to_ascii_lowercase();
+    t.starts_with("mailto:")
+        || ["http://", "https://"].iter().any(|p| t.strip_prefix(p).is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/')))
+}
+
+/// The first link target in Markdown text that is not a full address: one that starts with `/` or `#`, or has no
+/// scheme, in an inline link, a reference definition (`[x]: /page`) or raw HTML (`href="/x"`, quoted or not). The whole
+/// text is scanned, code included: Markdown's own rules for what is code are too easy to get around, and a false positive
+/// only costs a refusal.
+/// Notion resolves such a target against the workspace, so it would reach a page of it.
+fn relative_link_target(text: &str) -> Option<String> {
+    let inline = text.match_indices("](").map(|(at, _)| {
+        text[at + 2..].trim_start_matches('<').chars().take_while(|c| !c.is_whitespace() && !matches!(c, ')' | '>')).collect::<String>()
+    });
+    let defined = text.lines().filter_map(|l| {
+        let l = l.trim_start();
+        let (label, rest) = l.strip_prefix('[')?.split_once("]:")?;
+        (!label.is_empty())
+            .then(|| rest.trim_start().trim_start_matches('<').chars().take_while(|c| !c.is_whitespace() && *c != '>').collect::<String>())
+    });
+    let lower = text.to_ascii_lowercase();
+    let html = ["href", "src"].into_iter().flat_map(|attr| {
+        lower
+            .match_indices(attr)
+            .filter_map(|(at, _)| {
+                let rest = lower[at + attr.len()..].trim_start().strip_prefix('=')?.trim_start();
+                let value = match rest.chars().next()? {
+                    q @ ('"' | '\'') => rest[1..].split(q).next().unwrap_or_default(),
+                    _ => rest.split(|c: char| c.is_whitespace() || c == '>').next().unwrap_or_default(),
+                };
+                Some(value.to_string())
+            })
+            .collect::<Vec<_>>()
+    });
+    inline.chain(defined).chain(html).find(|t| !full_address(t)).map(|t| t.chars().take(40).collect())
+}
+
 impl PageProvider for NotionPages {
     fn provider(&self) -> Provider {
         Provider::Notion
@@ -203,6 +242,16 @@ impl PageProvider for NotionPages {
             && names_a_notion_address(text)
         {
             return Err("its text links to an address inside Notion, which Notion would turn into a mention Hangar cannot show or read back: write the name of the page instead".into());
+        }
+        // No write keeps a relative link (`/page`, `#heading`, a bare name): Notion resolves it inside the workspace. An
+        // absolute Notion address is allowed in a new page only, which sends `preserve_internal_links`, so it stays a
+        // link that reads back as text; an update would turn it into a mention.
+        if let WriteOp::Create { text, .. } | WriteOp::Replace { text, .. } | WriteOp::Append { text, .. } = op
+            && let Some(t) = relative_link_target(text)
+        {
+            return Err(format!(
+                "its text has a link to {t:?}, which is no full address (`https://…`): Notion would resolve it inside the workspace. Link a full address or write the name"
+            ));
         }
         Ok(match op {
             WriteOp::Create { parent, title, text } => Planned {
@@ -339,6 +388,67 @@ mod tests {
 
     fn settings(workspace: Option<&str>) -> PageSettings {
         PageSettings { workspace: workspace.map(str::to_string), site: None, space: None, publish: Publish::Current }
+    }
+
+    #[test]
+    fn a_relative_link_is_refused_in_every_write() {
+        let tools = full();
+        let none = settings(None);
+        let cx = PageCx { settings: &none, tools: &tools };
+        let fresh = PageRead {
+            id: CHILD.into(),
+            title: "T".into(),
+            text: String::new(),
+            parent_id: None,
+            parent_title: None,
+            url: None,
+            trashed: false,
+            has_children: false,
+            children: vec![],
+            refusal: None,
+            raw: None,
+        };
+        for text in ["see [x](/44440290af6c815aa744c4ba7d8a3e5e)", "see [x](#heading)", "see [x](other-page)", "see [x](<//host/p>)"] {
+            let create = WriteOp::Create { parent: PARENT.into(), title: "T".into(), text: text.into() };
+            let replace = WriteOp::Replace { page: CHILD.into(), title: "T".into(), text: text.into() };
+            let append = WriteOp::Append { page: CHILD.into(), text: text.into() };
+            for op in [&create, &replace, &append] {
+                let e = NotionPages.write_call(cx, op, Some(&fresh)).expect_err(text);
+                assert!(e.contains("no full address"), "{text}: {e}");
+            }
+        }
+        // Nothing is exempt: a reference definition, raw HTML (quoted or not), `https:/x`, and every way of hiding a link
+        // from a Markdown reader (a lone or escaped backtick, an indented or longer fence, `~~~`) are refused.
+        for text in [
+            "[x]: /page",
+            "<a href=\"/x\">x</a>",
+            "<a href='#h'>x</a>",
+            "<a href=/x>x</a>",
+            "[x](https:/page)",
+            "[x](https:page)",
+            "[x](notion://p)",
+            "a ` lone backtick [x](/p)",
+            "escaped \\` backtick `[x](/p)`",
+            "   ```\n[x](/page)\n```",
+            "````\n```\n````\n[x](/p)",
+            "~~~\n[x](/page)\n~~~",
+            "```\n[x](/page)\n```",
+            "`[x](/p)`",
+        ] {
+            for op in [
+                WriteOp::Append { page: CHILD.into(), text: text.into() },
+                WriteOp::Create { parent: PARENT.into(), title: "T".into(), text: text.into() },
+            ] {
+                assert!(NotionPages.write_call(cx, &op, Some(&fresh)).is_err(), "{text}");
+            }
+        }
+        for text in ["[a][b]\n\n[b]: https://example.com/x", "<a href=\"https://example.com\">x</a>", "<a href=https://example.com/y>x</a>"]
+        {
+            let op = WriteOp::Append { page: CHILD.into(), text: text.into() };
+            assert!(NotionPages.write_call(cx, &op, Some(&fresh)).is_ok(), "{text}");
+        }
+        let ok = WriteOp::Create { parent: PARENT.into(), title: "T".into(), text: "[a](https://example.com/x) [m](mailto:a@b.co)".into() };
+        assert!(NotionPages.write_call(cx, &ok, None).is_ok());
     }
 
     #[test]

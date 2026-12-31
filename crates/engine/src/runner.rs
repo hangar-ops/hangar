@@ -1309,7 +1309,7 @@ impl RunEngine {
                     }
                     run.deadline = Some(deadline);
                 }
-                Err(e) => tracing::warn!("run {} reported a deadline that is not RFC 3339 ({}): {e}", run.id, d.at),
+                Err(e) => tracing::warn!("run {} reported a deadline that is not RFC 3339 ({:?}): {e}", run.id, d.at),
             }
         }
         run.status = if result.outcome == Outcome::Failed { RunStatus::Failed } else { RunStatus::Succeeded };

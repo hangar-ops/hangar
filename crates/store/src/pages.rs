@@ -132,10 +132,24 @@ impl Store {
         .await
     }
 
-    /// Claim the Undo of a write: only the first caller gets it, and only while Undo has not been done.
+    /// Claim the Undo of a write: only the first caller gets it, and only while Undo has not been done. The `undo`
+    /// column holds: NULL (offered), `claimed` (one is running, before its call is handed over), `calling` (its
+    /// call was handed over: the page may have been touched), `cut_off` (a claim a stop cut off before `calling`:
+    /// offered again) and `done`.
     pub async fn claim_page_undo(&self, draft_id: &str) -> Result<bool> {
         let id = draft_id.to_string();
-        self.call(move |c| Ok(c.execute("UPDATE page_writes SET undo = 'claimed' WHERE draft_id = ?1 AND undo IS NULL", [id])? == 1)).await
+        self.call(move |c| {
+            Ok(c.execute("UPDATE page_writes SET undo = 'claimed' WHERE draft_id = ?1 AND (undo IS NULL OR undo = 'cut_off')", [id])? == 1)
+        })
+        .await
+    }
+
+    /// Mark a claimed Undo as about to make its call: from here on the page may have been touched, so a stop leaves it
+    /// for the owner to settle. Only a claim in progress becomes `calling`.
+    pub async fn mark_page_undo_calling(&self, draft_id: &str) -> Result<bool> {
+        let id = draft_id.to_string();
+        self.call(move |c| Ok(c.execute("UPDATE page_writes SET undo = 'calling' WHERE draft_id = ?1 AND undo = 'claimed'", [id])? == 1))
+            .await
     }
 
     /// End a claimed Undo: `done`, or released when the page certainly was not touched (the claim can be made again).
@@ -144,11 +158,45 @@ impl Store {
         self.call(move |c| {
             let n = if done {
                 c.execute(
-                    "UPDATE page_writes SET undo = 'done', undone_at = ?2 WHERE draft_id = ?1 AND undo = 'claimed'",
+                    "UPDATE page_writes SET undo = 'done', undone_at = ?2 WHERE draft_id = ?1 AND undo IN ('claimed', 'calling')",
                     params![id, now],
                 )?
             } else {
-                c.execute("UPDATE page_writes SET undo = NULL WHERE draft_id = ?1 AND undo = 'claimed'", [id])?
+                c.execute("UPDATE page_writes SET undo = NULL WHERE draft_id = ?1 AND undo IN ('claimed', 'calling')", [id])?
+            };
+            Ok(n == 1)
+        })
+        .await
+    }
+
+    /// The Undos that hold a claim and never reached their call, as (draft id, provider, page id).
+    pub async fn claimed_page_undos(&self) -> Result<Vec<(String, String, String)>> {
+        self.call(move |c| {
+            let mut q = c.prepare("SELECT draft_id, provider, page_id FROM page_writes WHERE undo = 'claimed'")?;
+            Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+    }
+
+    /// Release a claim that never reached its call (`claimed` only): Undo is offered again, marked `cut_off`.
+    pub async fn release_cut_off_page_undo(&self, draft_id: &str) -> Result<bool> {
+        let id = draft_id.to_string();
+        self.call(move |c| Ok(c.execute("UPDATE page_writes SET undo = 'cut_off' WHERE draft_id = ?1 AND undo = 'claimed'", [id])? == 1))
+            .await
+    }
+
+    /// The owner's word on an Undo that could not be confirmed (`calling` only, compare-and-set): it is undone (`done`)
+    /// or it is not (offered again). False when the row is no longer in that state.
+    pub async fn settle_unconfirmed_page_undo(&self, draft_id: &str, undone: bool) -> Result<bool> {
+        let (id, now) = (draft_id.to_string(), self.now());
+        self.call(move |c| {
+            let n = if undone {
+                c.execute(
+                    "UPDATE page_writes SET undo = 'done', undone_at = ?2 WHERE draft_id = ?1 AND undo = 'calling'",
+                    params![id, now],
+                )?
+            } else {
+                c.execute("UPDATE page_writes SET undo = NULL WHERE draft_id = ?1 AND undo = 'calling'", [id])?
             };
             Ok(n == 1)
         })

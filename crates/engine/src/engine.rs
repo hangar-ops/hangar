@@ -1080,6 +1080,10 @@ impl Engine {
         if checks > 0 {
             tracing::info!("checking where {checks} draft(s) go again; a stop interrupted it");
         }
+        let undos = self.release_cut_off_page_undos().await;
+        if undos > 0 {
+            tracing::warn!("{undos} page Undo(s) were cut off before they asked for anything; they are offered again");
+        }
         let spend = self.inner.store.settle_interrupted_spend().await.unwrap_or(0);
         if spend > 0 {
             tracing::warn!(

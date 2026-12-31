@@ -2282,6 +2282,12 @@ async fn an_automatic_reply_that_would_search_the_mailbox_waits_for_you() {
     assert_eq!(d.status, DraftStatus::Pending, "{:?}", d.outcome);
     assert_eq!(d.outcome.as_deref(), Some(hangar_engine::drafts::SEARCHED_AUTO));
     assert_eq!(exec.requests().len(), 1, "only the run: no delivery run searched the mailbox");
+    // Never a chat button for it, whatever its note says: its policy, and its search of the mailbox, are read live.
+    assert_eq!(e.remote_refusal(&d).await, Some(hangar_core::remote::Refusal::SearchesMail));
+    let approve = hangar_core::model::Draft { policy: hangar_core::enums::Policy::Approve, outcome: None, ..d.clone() };
+    assert_eq!(e.remote_refusal(&approve).await, None, "an approve-policy draft is the owner's to approve in a chat");
+    let stale = hangar_core::model::Draft { outcome: Some(hangar_engine::drafts::SEARCHED_AUTO.into()), ..approve };
+    assert_eq!(e.remote_refusal(&stale).await, None, "the note is display only");
     // The owner can still send it.
     e.decide_draft(&d.id, Default::default(), Deliver::Send).await.expect("sending");
     exec.push_transcript(called("mcp__g__reply", "sent", false));

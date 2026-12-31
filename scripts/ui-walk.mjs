@@ -1280,6 +1280,10 @@ await step("inbox-table-held", async () => {
   await go(`#/inbox/${await draftId(/2027 roadmap/)}`);
   await expect(() => b.eval("document.body.textContent.includes('Waiting for you: your decision table holds drafts like this.') && document.body.textContent.includes('it is not settled yet')"), "why it waits, in the owner's words");
   await shoot("inbox-table-held");
+  // DM-F02 (#108): in the list it is tagged "held by your rule" (and is never in a group or offered buttons).
+  await go("#/inbox");
+  await expect(() => b.eval("[...document.querySelectorAll('.row, tr, li')].some((r) => r.textContent.includes('2027 roadmap') && r.textContent.includes('held by your rule'))"), "the list tags the draft the table holds");
+  await shoot("inbox-group-row-table-held");
 });
 // The draft check (`draft_check`): on for the review, what it did this month, Turn off… with the exact line; a review
 // it flagged waits in the Inbox with the owner's rule and the check's reason.
@@ -5511,6 +5515,14 @@ await step("pages-draft-replace", async () => {
   await pageOpen("walk-page-replace-undo", "draft-replace-undo", "Undo is available until");
   putPageDraft("walk-page-replace-undone", { subject: "Release plan", body: NEXT, status: "sent", outcome: "Replaced the text of “Release plan” in notion.", page: page({ written: { page_id: "9a8b7c6d-5e4f-4321-8a9b-0c1d2e3f4a5b", at: writtenAt(1), after_hash: "h2" } }), write: { page_id: "9a8b7c6d-5e4f-4321-8a9b-0c1d2e3f4a5b", at: writtenAt(1), undo: "done", undone_at: writtenAt(0.5) } });
   await pageOpen("walk-page-replace-undone", "draft-replace-undone", "Undone");
+  // CR-F02 (#108): an Undo cut off before its call is offered again; one Hangar could not confirm asks what you see.
+  putPageDraft("walk-page-undo-cut-off", { subject: "Release plan", body: NEXT, status: "sent", outcome: "Replaced the text of “Release plan” in notion.", page: page({ written: { page_id: "9a8b7c6d-5e4f-4321-8a9b-0c1d2e3f4a5b", at: writtenAt(1), after_hash: "h2" } }), write: { page_id: "9a8b7c6d-5e4f-4321-8a9b-0c1d2e3f4a5b", at: writtenAt(1), undo: "cut_off" } });
+  await pageOpen("walk-page-undo-cut-off", "draft-create-undo-cut-off", "Undo was cut off; it is offered again");
+  putPageDraft("walk-page-undo-unconfirmed", { subject: "Release plan", body: NEXT, status: "sent", outcome: "Replaced the text of “Release plan” in notion.", page: page({ written: { page_id: "9a8b7c6d-5e4f-4321-8a9b-0c1d2e3f4a5b", at: writtenAt(1), after_hash: "h2" } }), write: { page_id: "9a8b7c6d-5e4f-4321-8a9b-0c1d2e3f4a5b", at: writtenAt(1), undo: "calling" } });
+  await pageOpen("walk-page-undo-unconfirmed", "draft-create-undo-unconfirmed", "Hangar could not confirm the Undo");
+  await expect(() => b.eval("!!document.querySelector('[data-pageundoconfirm=\"1\"]') && !!document.querySelector('[data-pageundoconfirm=\"0\"]')"), "It is undone and It is not undone");
+  await b.click('[data-pageundoconfirm="0"]');
+  await expect(() => b.eval("document.body.textContent.includes('Undo is available until')"), "'It is not undone' offers Undo again");
 });
 await step("pages-draft-append", async () => {
   putPageDraft("walk-page-append", { subject: "Add this week to Release plan", body: "## Week of 28 December\n- Merged the retry change (#412).\n- Next: the 3.3 deprecation list.", page: { mode: "append", page: "9a8b7c6d-5e4f-4321-8a9b-0c1d2e3f4a5b", resolved: readTitle, base: baseOf(BASE) } });

@@ -96,8 +96,10 @@ pub struct Title(String);
 
 impl Title {
     pub fn parse(raw: &str) -> Self {
-        let one_line: String =
-            raw.chars().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !crate::kindex::hidden_char(*c)).take(200).collect();
+        // Controls become spaces first (a line break must still separate words); then `strip_hidden`, which also drops a
+        // joiner or selector that spells nothing, as a stored title is read everywhere.
+        let spaced: String = raw.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let one_line: String = crate::kindex::strip_hidden(&spaced).chars().take(200).collect();
         Title(one_line.split_whitespace().collect::<Vec<_>>().join(" "))
     }
 
@@ -256,6 +258,9 @@ mod tests {
         let f = parse_file(one).expect("file");
         assert_eq!((f.id.as_str(), f.title.as_str(), f.modified.as_str()), ("1OZd", "Notes - sync up", "2026-12-16T12:19:04.179Z"));
         assert!(Title::default().is_empty() && Title::parse("  a\n\tb  ").as_str() == "a b");
+        // A joiner or an emoji selector that follows nothing it can join is as hidden in a title as in indexed text.
+        assert_eq!(Title::parse("a\u{200d}b \u{fe0f}c").as_str(), "ab c");
+        assert_eq!(Title::parse("a\u{200d}b").as_str(), crate::kindex::strip_hidden("a\u{200d}b"));
         assert!(parse_file(r#"{"id":"x","title":"t"}"#).is_none(), "no version, not a file Hangar can keep");
         assert_eq!(indexable(&f), Ok(true));
         assert!(parse_file("not json").is_none() && parse_file(r#"{"id":"a b"}"#).is_none());

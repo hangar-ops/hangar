@@ -5,17 +5,28 @@
 
 import { esc, raw, safeHref } from "./components.js";
 
+const emphasis = (s) => s.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>");
+// What `esc` wrote, read back: all five entities, `&amp;` last so `&amp;lt;` stays `&lt;`.
+const unesc = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+
 function inline(text) {
-  let s = esc(text);
+  // The placeholders below are U+0000 and U+0001: a stray one in the text must not be read as one.
+  let s = esc(text).replace(/[\u0000\u0001]/g, "");
   const codes = [];
   s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
-  s = s.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>");
+  // Links come out before the emphasis passes, so a `*` in an address is never read as emphasis.
+  const links = [];
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, href) => {
-    const h = href.replace(/&amp;/g, "&");
+    const h = unesc(href);
     // The same check as every other link (an off-site `//host` or `/\host` is text, not a link); no mailto here.
     const safe = safeHref(h);
     if (safe === "#" ? h !== "#" : /^mailto:/i.test(safe)) return m;
-    return `<a href="${esc(safe)}" target="_blank" rel="noopener">${label}</a>`;
+    links.push({ label, safe });
+    return `\u0001${links.length - 1}\u0001`;
+  });
+  s = emphasis(s).replace(/\u0001(\d+)\u0001/g, (_, i) => {
+    const { label, safe } = links[Number(i)];
+    return `<a href="${esc(safe)}" target="_blank" rel="noopener">${emphasis(label)}</a>`;
   });
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
 }

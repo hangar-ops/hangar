@@ -3898,6 +3898,18 @@ async fn an_approval_drawn_before_the_page_was_read_again_is_refused() {
         (view["page"]["undo"]["available"].as_bool(), view["page"]["undo"]["reason"].as_str()),
         (Some(false), Some("not read back"))
     );
+    // The owner's word on an Undo Hangar could not confirm: only an Undo in that state takes it.
+    let (s, _) = a.send("POST", "/api/drafts/pd3/page-undo/confirm", Some(json!({ "done": true }))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "nothing is waiting for a word");
+    let (s, _) = a.send("POST", "/api/drafts/nope/page-undo/confirm", Some(json!({ "done": true }))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert!(a.engine.store().claim_page_undo("pd3").await.expect("claim"));
+    assert!(a.engine.store().mark_page_undo_calling("pd3").await.expect("calling"));
+    let view = a.get("/api/drafts/pd3").await;
+    assert_eq!(view["page"]["undo"]["unconfirmed"], true, "{view}");
+    let (s, v) = a.send("POST", "/api/drafts/pd3/page-undo/confirm", Some(json!({ "done": true }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(a.get("/api/drafts/pd3").await["page"]["undo"]["done"], true);
 }
 
 #[tokio::test]

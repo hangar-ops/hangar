@@ -252,6 +252,8 @@ impl Engine {
         self.sweep_lapsed_windows().await;
         // The text of pages kept for a diff and for Undo, once Undo is over (#90).
         self.purge_page_texts().await;
+        // An Undo of a page that was cut off before it asked for anything is offered again (#108 CR-F02).
+        self.release_cut_off_page_undos().await;
         // A tool that updated is checked by Hangar (#42); only `--version`, until one changed.
         self.notice_versions_in_background();
         let stale_due = self.inner.stale_checked.lock().map(|mut t| {
@@ -409,7 +411,7 @@ impl<S: crate::Scope> Engine<S> {
     /// else stays (a definition the run cannot start from): the event is recorded as skipped, its content kept so
     /// "Run on this" works once fixed, and the owner is told once, in an item and an alert.
     async fn event_start_failed(&self, id: &str, event_id: &str, event: &Value, e: EngineError) -> Result<Option<String>> {
-        tracing::warn!("a run of {id} for event {event_id} failed to start: {e}");
+        tracing::warn!("a run of {id} for event {event_id:?} failed to start: {:?}", e.to_string());
         // The registry is read again after the slow source command: a definition saved meanwhile (a half-written file
         // does not load, so the automation is gone for a moment) is no reason to skip what the poll found. While the
         // automation has no event trigger in the registry now, nothing can be routed: the claim is undone and the poll

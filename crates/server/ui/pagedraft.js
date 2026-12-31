@@ -136,13 +136,20 @@ export function status(d, left) {
   } else {
     out.push(alert(`Sent through ${w}.`, html`${ticks(outcome)} ${url ? lnk("Open page", url) : ""}`, "ok"));
   }
-  if (u?.available) out.push(alert(`Undo is available until ${day(u.until)}.`, `Undo can ${create(d) ? "take the page back" : "put the page back as it was"} while it is as Hangar left it; if someone edits it first, Undo refuses. If an Undo cannot be confirmed, check the page yourself.`, "info", btn("Undo", { icon: "refresh", cls: "sm", data: { pageundo: "1" } })));
+  // An Undo cut off before it asked the connector for anything is offered again, and says so; one that asked and could not
+  // be confirmed asks what the owner sees (it never asks the connector twice on its own).
+  if (u?.unconfirmed) {
+    out.push(alert("Hangar could not confirm the Undo.", html`It asked ${w} to ${create(d) ? "move the page to the Trash" : "put back the version from before the write"}, but could not read the page afterwards to check. Look at the page in ${w}, then say what you see: Hangar never asks twice on its own.${url ? html` ${lnk("Open page", url)}` : ""}`, "warn", html`${btn("It is undone", { cls: "sm", icon: "check", data: { pageundoconfirm: "1" } })}${btn("It is not undone", { cls: "sm", data: { pageundoconfirm: "0" } })}`));
+    return out;
+  }
+  if (u?.available && u.cut_off) out.push(alert("Undo was cut off; it is offered again.", `Hangar stopped before it asked ${w} for anything, so the page is as Hangar left it. Undo again when you are ready.`, "info", btn("Undo", { icon: "refresh", cls: "sm", data: { pageundo: "1" } })));
+  else if (u?.available) out.push(alert(`Undo is available until ${day(u.until)}.`, `Undo can ${create(d) ? "take the page back" : "put the page back as it was"} while it is as Hangar left it; if someone edits it first, Undo refuses. If an Undo cannot be confirmed, check the page yourself.`, "info", btn("Undo", { icon: "refresh", cls: "sm", data: { pageundo: "1" } })));
   else if (u) out.push(alert(create(d) && p.no_undo_on_publish ? "No Undo for this one." : "Undo is not available.", u.reason ? `${String(u.reason).replace(/^./, (c) => c.toUpperCase())}.` : "", "warn"));
   return out;
 }
 
 /** Wire the tabs and the page buttons of a drawn page draft. */
-export function bind(root, d, { check, undo }) {
+export function bind(root, d, { check, undo, confirm }) {
   const host = root.querySelector("#page-body");
   if (host) {
     host.addEventListener("click", (e) => {
@@ -154,6 +161,7 @@ export function bind(root, d, { check, undo }) {
   }
   root.querySelector("[data-pagecheck]")?.addEventListener("click", check);
   root.querySelector("[data-pageundo]")?.addEventListener("click", undo);
+  for (const done of ["1", "0"]) root.querySelector(`[data-pageundoconfirm="${done}"]`)?.addEventListener("click", () => confirm?.(done === "1"));
 }
 
 // ---- the Actions page ------------------------------------------------------------------------------------------------

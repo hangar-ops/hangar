@@ -32,6 +32,9 @@ str_enum! {
         Held => "held",
         Flagged => "flagged",
         Checked => "checked",
+        TableHeld => "table_held",
+        TableUnread => "table_unread",
+        SearchesMail => "searches_mail",
         Policy => "policy",
         Contract => "contract",
         ContractEdited => "contract_edited",
@@ -57,6 +60,9 @@ impl Alone {
             Alone::Held => "its automation is held after a possible prompt injection",
             Alone::Flagged => "its case is flagged for possible prompt injection",
             Alone::Checked => "the draft check found it may go against your rules, or could not check it",
+            Alone::TableHeld => "your decision table holds drafts like this: decided where the rule is shown",
+            Alone::TableUnread => "Hangar could not read your decision table for it, so it is decided on its own",
+            Alone::SearchesMail => "it would search your mailbox for the message it replies to, and nobody has seen which one",
             Alone::Policy => "its policy is not approve: Hangar held it for you",
             Alone::Contract => "it breaks its action's contract",
             Alone::ContractEdited => "its action's definition changed after it was proposed",
@@ -86,12 +92,27 @@ pub struct Facts<'a> {
     /// The action's policy for its automation as it is now (`None` when the automation is gone): a draft proposed
     /// under `approve` is not batched once the owner has switched the action to `never`.
     pub policy_now: Option<Policy>,
+    /// What the owner's decision table says about it.
+    pub table: Table,
+    /// Delivering it would search the mailbox for the message to reply to (it names no message and nobody), read live.
+    pub searches: bool,
     /// It breaks its action's contract (or hides text from the Inbox).
     pub contract_broken: bool,
     /// Its action's definition is not the one it had when the draft was proposed (or was not recorded then).
     pub contract_edited: bool,
     /// Who this automation has already sent this action to, from drafts that went out ([`reaches`]).
     pub known: &'a HashSet<String>,
+}
+
+/// What the decision table says about a draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Table {
+    /// No row holds it.
+    Clear,
+    /// A row holds it.
+    Held,
+    /// Whether a row holds it could not be read: it fails closed.
+    Unread,
 }
 
 /// The one rule: why `f.draft` must stay alone, or `None` when it may be in a batch.
@@ -112,6 +133,14 @@ pub fn alone(f: &Facts) -> Option<Alone> {
     }
     if d.check.as_ref().is_some_and(crate::draft_check::DraftCheck::holds) {
         return Some(Alone::Checked);
+    }
+    match f.table {
+        Table::Held => return Some(Alone::TableHeld),
+        Table::Unread => return Some(Alone::TableUnread),
+        Table::Clear => {}
+    }
+    if f.searches {
+        return Some(Alone::SearchesMail);
     }
     if d.policy != Policy::Approve || f.policy_now == Some(Policy::Never) {
         return Some(Alone::Policy);
@@ -335,6 +364,8 @@ mod tests {
                 connector: Some(&conn),
                 held: false,
                 flagged: false,
+                table: Table::Clear,
+                searches: false,
                 policy_now: Some(Policy::Approve),
                 contract_broken: false,
                 contract_edited: false,
@@ -355,5 +386,41 @@ mod tests {
         assert_eq!(facts(&d), Some(Alone::Checked));
         assert!(Alone::Checked.reason().contains("draft check"));
         d.check = None;
+        let held = |d: &Draft| {
+            alone(&Facts {
+                draft: d,
+                action: Some(&notion),
+                connector: Some(&conn),
+                held: false,
+                flagged: false,
+                table: Table::Held,
+                searches: false,
+                policy_now: Some(Policy::Approve),
+                contract_broken: false,
+                contract_edited: false,
+                known: &known,
+            })
+        };
+        assert_eq!(held(&d), Some(Alone::TableHeld), "a row holds it now");
+        let with = |table, searches| {
+            alone(&Facts {
+                draft: &d,
+                action: Some(&notion),
+                connector: Some(&conn),
+                held: false,
+                flagged: false,
+                table,
+                searches,
+                policy_now: Some(Policy::Approve),
+                contract_broken: false,
+                contract_edited: false,
+                known: &known,
+            })
+        };
+        assert_eq!(with(Table::Unread, false), Some(Alone::TableUnread));
+        assert_eq!(with(Table::Clear, true), Some(Alone::SearchesMail));
+        assert_eq!(with(Table::Clear, false), None);
+        assert!(Alone::TableUnread.reason().contains("could not read"));
+        assert!(Alone::TableHeld.reason().contains("decision table"));
     }
 }
