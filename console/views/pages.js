@@ -148,6 +148,8 @@ function statusBlocks(o) {
   if (s === "undo") out.push(alert("Undo is available until 4 Jan.", html`The page is as Hangar left it, so Undo can ${o.mode === "create" ? "move it to the Trash, where it can be restored" : "put back the version from just before the write"}.`, "info", btn("Undo", { icon: "refresh", cls: "sm" })));
   if (s === "undone") out.push(alert("Undone.", o.mode === "create" ? "The page is in Notion's Trash. Restore it there if you change your mind." : "The page is back as it was before the write; Hangar read it to check.", "ok"));
   if (s === "undo-gone") out.push(alert("Undo is not available.", o.mode === "create" ? "The page was edited after Hangar wrote it, so Hangar will not remove it. Delete it in Notion if you want it gone." : "Someone edited the page after Hangar wrote it. Undoing would also undo their change, so it is not offered. Use the page's history in Notion.", "warn"));
+  if (s === "undo-cut-off") out.push(alert("Undo was cut off; it is offered again.", "Hangar stopped before it asked Notion for anything, so the page is as Hangar left it. Undo again when you are ready.", "info", btn("Undo", { icon: "refresh", cls: "sm" })));
+  if (s === "undo-unconfirmed") out.push(alert("Hangar could not confirm the Undo.", html`It asked Notion to ${o.mode === "create" ? "move the page to the Trash" : "put back the version from before the write"}, but could not read the page afterwards to check. Look at the page in Notion, then say what you see: Hangar never asks twice on its own.`, "warn", html`${btn("It is undone", { cls: "sm", icon: "check" })}${btn("It is not undone", { cls: "sm" })}`));
   if (s === "no-undo") out.push(alert("No Undo for this one.", "Confluence's connector has no way to delete a page. It was published. Delete it in Confluence if it should go, or set publish: draft for next time.", "warn"));
   return out;
 }
@@ -168,8 +170,8 @@ function draftDetail(o) {
   const conf = o.provider === "confluence";
   const title = o.mode === "create" ? "Weekly notes: 28 Dec" : o.mode === "append" ? "Add this week to Release plan" : "Update Release plan";
   const st = o.state || "pending";
-  const tone = { pending: "warn", sending: "info", sent: "ok", readback: "ok", undo: "ok", undone: "", "undo-gone": "ok", "no-undo": "ok", failed: "bad", unsure: "bad", children: "bad" }[st];
-  const pillText = o.refusedParent || o.refusedPage ? "refused" : st === "undo" || st === "undo-gone" || st === "no-undo" || st === "readback" ? "sent" : st === "children" || st === "failed" || st === "unsure" ? "failed" : st;
+  const tone = { pending: "warn", sending: "info", sent: "ok", readback: "ok", undo: "ok", undone: "", "undo-gone": "ok", "no-undo": "ok", "undo-cut-off": "ok", "undo-unconfirmed": "warn", failed: "bad", unsure: "bad", children: "bad" }[st];
+  const pillText = o.refusedParent || o.refusedPage ? "refused" : st === "undo" || st === "undo-gone" || st === "no-undo" || st === "readback" || st === "undo-cut-off" || st === "undo-unconfirmed" ? "sent" : st === "children" || st === "failed" || st === "unsure" ? "failed" : st;
   const kind = `${o.mode === "create" ? "new page" : o.mode === "append" ? "added to a page" : "replaces a page"} in ${conf ? "Confluence" : "Notion"}`;
   return html`
     ${dhead(html`${pill(pillText, o.refusedParent || o.refusedPage ? "bad" : tone)}<span class="muted">${conf ? "Release page in Confluence" : "Weekly notes in Notion"} · ${kind}</span>`, buttons(o), { href: "#", label: "Inbox" })}
@@ -229,6 +231,8 @@ view("pages", {
     "draft-create-confluence-current": { label: "Draft, new page in Confluence: Publish, no Undo", sel: true, tall: true, covers: ["publish: current", "no Undo"], render: D({ ...C, mode: "create", publish: "current" }) },
     "draft-create-sent": { label: "Draft, new page: sent, Open page, read back", sel: true, tall: true, covers: ["written.url", "read-back matches"], render: D({ ...N, mode: "create", state: "sent" }) },
     "draft-create-undo": { label: "Draft, new page: Undo available for 7 days", sel: true, tall: true, covers: ["notion-delete-pages"], render: D({ ...N, mode: "create", state: "undo" }) },
+    "draft-create-undo-cut-off": { label: "Draft, new page: an Undo cut off before it asked Notion is offered again", sel: true, tall: true, covers: ["page_writes.undo claimed without calling: released at start"], render: D({ ...N, mode: "create", state: "undo-cut-off" }) },
+    "draft-create-undo-unconfirmed": { label: "Draft, new page: an Undo Hangar could not confirm asks what you see", sel: true, tall: true, covers: ["undo calling, read-back failed", "POST /pages/:id/undo/confirm {done}"], render: D({ ...N, mode: "create", state: "undo-unconfirmed" }) },
     "draft-create-undone": { label: "Draft, new page: undone, in the Trash", sel: true, tall: true, covers: ["page_writes.undone_at"], render: D({ ...N, mode: "create", state: "undone" }) },
     "draft-create-undo-gone": { label: "Draft, new page: Undo not available, edited since", sel: true, tall: true, covers: ["after_hash differs"], render: D({ ...N, mode: "create", state: "undo-gone" }) },
     "draft-create-no-undo": { label: "Draft, new page in Confluence: published, no Undo", sel: true, tall: true, covers: ["the connector has no delete tool"], render: D({ ...C, mode: "create", publish: "current", state: "no-undo" }) },

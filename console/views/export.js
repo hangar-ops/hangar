@@ -181,7 +181,7 @@ function reviewBody(o = {}) {
       ${imp("Command action", html`${mono("github-comment")} runs when you approve a draft`, { on: on("cmd", false) })}
       ${code("gh issue comment {target} --body {body}", { lang: "text", copy: false })}
       ${imp("A program it ships", html`${mono("bin/list-issues.py")} · 1.2 KB · marked executable`, { on: on("file", runs) })}
-      ${fold("Read bin/list-issues.py", "40 lines", html`<div class="pad">${code("#!/usr/bin/env python3\nimport json, subprocess, sys\n# lists issues newer than the last one it saw\nrepo = sys.argv[sys.argv.index('--repo') + 1]\nout = subprocess.run(['gh', 'issue', 'list', '--repo', repo, '--json', 'number,title'], capture_output=True, text=True)\nprint(out.stdout)", { lang: "text", copy: false })}</div>`)}
+      ${fold("Read bin/list-issues.py", o.everyFile ? "312 lines, shown whole" : "40 lines", html`<div class="pad">${code("#!/usr/bin/env python3\nimport json, subprocess, sys\n# lists issues newer than the last one it saw\nrepo = sys.argv[sys.argv.index('--repo') + 1]\nout = subprocess.run(['gh', 'issue', 'list', '--repo', repo, '--json', 'number,title'], capture_output=True, text=True)\nprint(out.stdout)", { lang: "text", copy: false })}</div>`)}
     </div>`)}
 
     ${sec("Needs from this home", "Hangar never creates these", html`<div class="stack tight">
@@ -198,6 +198,11 @@ function reviewBody(o = {}) {
       ${clash ? html`${imp(html`Guideline ${mono("issue-voice")} differs from yours`, "Same choice as for a skill.", { on: true, disabled: true })}${choice("guide", [["Keep the bundle's copy as this automation's own", "Default.", true], ["Use yours", "", false]])}${diff([["@", "guidelines/issue-voice.md"], ["", "Replies are short."], ["-", "Name the issue number in the first line."], ["+", "Do not name the issue number; the thread shows it."]])}` : fold("Guideline: Issue voice", html`global · same as yours · linked, nothing written`, html`<div class="pad">Replies are short. Name the issue number in the first line.</div>`)}
       ${clash ? html`${imp(html`Action ${mono("github-comment")} differs from yours`, "", { on: true, disabled: true })}${choice("act", [["Use yours", "Default. Your command and contract apply.", true], [`Add it as ${"github-comment-2"}`, "Renames it in the permissions and the instructions.", false]])}${diff([["@", "actions.yaml · github-comment"], ["-", "  command: gh pr comment {target} --body {body}"], ["+", "  command: gh issue comment {target} --body {body}"]])}` : ""}
     </div>`)}
+
+    ${o.everyFile ? sec("Every other file it writes", "plain files a skill can tell the AI tool to read; shown whole, nothing is cut", html`<div class="stack tight">
+      ${fold(html`${mono("skills/triage-issue/reference.md")}`, "global skill · 2.1 KB · 48 lines", html`<div class="pad">${code("# How to tell a duplicate\n\nSearch the open issues for the same error text first.\n…", { lang: "text", copy: false })}</div>`)}
+      ${fold(html`${mono("skills/triage-issue/labels.json")}`, "global skill · 0.4 KB · 12 lines", html`<div class="pad">${code('{ "bug": "kind/bug", "question": "kind/question" }', { lang: "text", copy: false })}</div>`)}
+    </div>`) : ""}
 
     ${sec("Checked as it would load", "run on the files with nothing written", html`<div class="checks">
       <div class="check-row">${checkRing("pass")}<span class="lab">Loads<small>definition</small></span><span class="det">automation.yaml, 1 skill, 1 guideline, 1 pack, 1 action</span></div>
@@ -263,6 +268,7 @@ view("export", {
     "review-runs-all": { label: "Review: every program ticked, one by one; the health check says it runs at once", sel: true, tall: true, narrow: true, covers: ["no bulk tick for programs"], render: A(() => reviewDialog({ ticks: { hc: true, tool: true, cmd: true }, runs: "5 of 5" })) },
     "review-missing-connector": { label: "Review: the connector is not set up here", sel: true, tall: true, narrow: true, covers: ["grant still offered", "links to connector:x shows as a problem"], render: A(() => reviewDialog({ noConn: true })) },
     "review-clash": { label: "Review: the id is taken, and a skill, guideline, pack and action differ from yours", sel: true, tall: true, narrow: true, covers: ["new id suggested", "local copy by default", "use yours or add as <id>-2", "nothing overwritten"], render: A(() => reviewDialog({ clash: true })) },
+    "review-every-file": { label: "Review: every file the bundle writes is shown whole, a long script too, nothing cut", sel: true, tall: true, narrow: true, covers: ["every non-definition file listed, collapsed, with size", "scripts whole", "hangar import prints them too"], render: A(() => reviewDialog({ everyFile: true })) },
     "review-blocked": { label: "Review: the event source is unticked, so Import is off and says why", sel: true, tall: true, narrow: true, covers: ["a required program left out disables Import"], render: A(() => reviewDialog({ blocked: true, runsOn: false })) },
     stale: { label: "Stale: your home changed since the review, nothing written", sel: true, narrow: true, covers: ["plan recomputed under the lock", "hash differs"], render: A(staleDialog) },
     imported: { label: "Imported, paused: what is left to do before resuming", sel: true, tall: true, covers: ["paused before any file exists", "pack held for Reindex", "needs", "no command run"], render: A(() => toasts([["Imported Issue watch, paused: 11 files written.", "ok", "Undo"]]), { imported: true, undoCard: UNDO(), cards: NEXT }) },
