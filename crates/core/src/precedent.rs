@@ -163,7 +163,7 @@ pub fn pick(candidates: Vec<Precedent>, situation: &str, title: &str, case_id: O
         let common: Vec<&String> = ws.intersection(against).collect();
         let shared: f64 = common.iter().map(|w| idf(w)).sum();
         let own: f64 = ws.iter().map(|w| idf(w)).sum();
-        (common.len() >= MIN_WORDS && shared >= MIN_SCORE).then(|| shared / own)
+        (common.len() >= MIN_WORDS && shared >= MIN_SCORE).then_some(shared / own)
     };
     // (score, title-only score, precedent)
     let mut scored: Vec<(f64, Option<f64>, Precedent)> = candidates

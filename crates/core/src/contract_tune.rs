@@ -334,7 +334,7 @@ mod tests {
         let c = candidates(&ContractSpec::default(), &k, &rej, &[], &Users { defined: &|_| true, named: &[] });
         let m = c.iter().find(|c| c.key == "max_chars").expect("max_chars");
         let cap: usize = m.value.parse().expect("number");
-        assert!(cap >= longest * 3 / 2 && cap % 100 == 0 && m.caught.len() == 2, "{m:?}");
+        assert!(cap >= longest * 3 / 2 && cap.is_multiple_of(100) && m.caught.len() == 2, "{m:?}");
         let lower = ContractSpec { max_chars: Some(cap), ..Default::default() };
         assert!(
             !keys(&candidates(&lower, &k, &rej, &[], &Users { defined: &|_| true, named: &[] })).contains(&"max_chars"),

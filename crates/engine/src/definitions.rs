@@ -888,7 +888,7 @@ pub struct Raise {
 }
 
 fn hours(secs: u64) -> String {
-    if secs % 3600 == 0 { format!("{} h", secs / 3600) } else { format!("{} min", secs / 60) }
+    if secs.is_multiple_of(3600) { format!("{} h", secs / 3600) } else { format!("{} min", secs / 60) }
 }
 
 #[cfg(test)]

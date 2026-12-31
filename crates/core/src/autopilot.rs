@@ -126,7 +126,7 @@ impl AutopilotSpec {
     /// The undo window in words (`10 minutes`).
     pub fn window_words(&self) -> String {
         let s = self.undo_secs;
-        if s % 60 == 0 { format!("{} minute{}", s / 60, if s == 60 { "" } else { "s" }) } else { format!("{s} seconds") }
+        if s.is_multiple_of(60) { format!("{} minute{}", s / 60, if s == 60 { "" } else { "s" }) } else { format!("{s} seconds") }
     }
 }
 
