@@ -256,6 +256,10 @@ pub struct Inner {
     pub(crate) described: Mutex<Vec<crate::compose::KeptDraft>>,
     /// Bundles read for an import and shown to the owner, kept 30 minutes and used once (#89).
     pub(crate) imports: Mutex<Vec<crate::import::KeptImport>>,
+    /// When the tick last warned that an import row could not be put back (at most once in a while, not once a tick).
+    pub(crate) import_warned: Mutex<Option<crate::Mono>>,
+    /// When the tick last looked for kept import files that are gone (see `release_kept_imports`).
+    pub(crate) import_kept_checked: Mutex<Option<crate::Mono>>,
     /// Held for the length of one shadow run of a draft made from an example (#48), by the task
     /// that owns the run, until the run has ended.
     pub(crate) trial_gate: Arc<tokio::sync::Mutex<()>>,
@@ -606,6 +610,8 @@ impl EngineBuilder {
                 background_idle: tokio::sync::Notify::new(),
                 described: Mutex::new(Vec::new()),
                 imports: Mutex::new(Vec::new()),
+                import_warned: Mutex::new(None),
+                import_kept_checked: Mutex::new(None),
                 trial_gate: Arc::new(tokio::sync::Mutex::new(())),
                 setup: Mutex::new(Default::default()),
                 shadow: Mutex::new(HashMap::new()),

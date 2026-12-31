@@ -40,6 +40,9 @@ pub const MAX_FILE_BYTES: usize = MAX_BYTES + MAX_BYTES / 4;
 pub const MAX_FILES: usize = 256;
 /// The most folders deep a path inside the bundle goes.
 pub const MAX_DEPTH: usize = 8;
+/// The most bytes of one file inside a bundle: every file is shown whole before it is accepted, never cut, so a file
+/// too long to be read is refused.
+pub const MAX_FILE_TEXT: usize = 256 * 1024;
 /// The longest name of one folder or file inside a bundle.
 const MAX_NAME: usize = 64;
 
@@ -241,98 +244,20 @@ pub fn parse(text: &str) -> Result<Bundle, Refusal> {
     }
     // Before anything is built: no tag, and the strings of the file may not add up to more than the file (an alias
     // repeating a text would otherwise be expanded as many times as it is named).
-    let seen = std::cell::Cell::new(0);
-    if let Err(e) = crate::yaml::from_str_seed(text, Count { seen: &seen, limit: text.len() }) {
-        let m = e.to_string();
+    if let Err(g) = crate::yaml::guard(text) {
         return Err(Refusal::new(
             "not_a_bundle",
-            if m.contains(ALIAS) {
-                "A YAML alias repeats text in this file; a bundle holds each text once.".to_string()
-            } else if m.contains(TAGGED) {
-                "A bundle holds plain text only: this one has a YAML `!tag`.".to_string()
-            } else {
-                format!("This is not a bundle Hangar can read: {m}")
+            match g {
+                crate::yaml::Guard::Alias => "A YAML alias repeats text in this file; a bundle holds each text once.".to_string(),
+                crate::yaml::Guard::Tag => "A bundle holds plain text only: this one has a YAML `!tag`.".to_string(),
+                crate::yaml::Guard::Other(m) => format!("This is not a bundle Hangar can read: {m}"),
+                crate::yaml::Guard::Empty => "This is not a bundle Hangar can read: the file is empty".to_string(),
             },
         ));
     }
     let wire: Wire =
         crate::yaml::from_str(text).map_err(|e| Refusal::new("not_a_bundle", format!("This is not a bundle Hangar can read: {e}")))?;
     from_wire(wire, text.len())
-}
-
-const ALIAS: &str = "ALIAS-REPEATS-TEXT";
-const TAGGED: &str = "TAG-PRESENT";
-
-/// Walks a document without building it, adding up the length of every string (keys included) as an alias would repeat
-/// it, and refusing a tag.
-struct Count<'a> {
-    seen: &'a std::cell::Cell<usize>,
-    limit: usize,
-}
-
-impl Count<'_> {
-    fn add<E: serde::de::Error>(&self, n: usize) -> Result<(), E> {
-        self.seen.set(self.seen.get() + n);
-        if self.seen.get() > self.limit { Err(E::custom(ALIAS)) } else { Ok(()) }
-    }
-    fn child(&self) -> Count<'_> {
-        Count { seen: self.seen, limit: self.limit }
-    }
-}
-
-impl<'de> serde::de::DeserializeSeed<'de> for Count<'_> {
-    type Value = ();
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-        d.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Count<'_> {
-    type Value = ();
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a YAML value")
-    }
-    // Every node costs one, and a string its length too: a legitimate file never has more nodes and bytes than it has bytes,
-    // while an alias that repeats a list of nulls is paid for each repetition.
-    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<(), E> {
-        self.add(v.len() + 1)
-    }
-    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<(), E> {
-        self.add(1)
-    }
-    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<(), E> {
-        self.add(1)
-    }
-    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<(), E> {
-        self.add(1)
-    }
-    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<(), E> {
-        self.add(1)
-    }
-    fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
-        self.add(1)
-    }
-    fn visit_none<E: serde::de::Error>(self) -> Result<(), E> {
-        self.add(1)
-    }
-    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-        serde::de::DeserializeSeed::deserialize(self, d)
-    }
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut s: A) -> Result<(), A::Error> {
-        self.add(1)?;
-        while s.next_element_seed(self.child())?.is_some() {}
-        Ok(())
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<(), A::Error> {
-        self.add(1)?;
-        while m.next_key_seed(self.child())?.is_some() {
-            m.next_value_seed(self.child())?;
-        }
-        Ok(())
-    }
-    fn visit_enum<A: serde::de::EnumAccess<'de>>(self, _: A) -> Result<(), A::Error> {
-        Err(serde::de::Error::custom(TAGGED))
-    }
 }
 
 /// Every string of a file, summed: it can never exceed the file unless an alias repeated one.
@@ -496,6 +421,18 @@ impl Bundle {
         }
         self.check_paths()?;
         for (label, text) in self.labelled() {
+            if text.len() > MAX_FILE_TEXT {
+                return Err(Refusal::new(
+                    "too_big",
+                    format!(
+                        "{label} is {} KB; a file in a bundle is at most {} KB, so that it can be read whole before it is accepted. \
+                         To export it, make that one file smaller or split it, or move it out of the folder (an export cannot leave one file out). \
+                         To import it, ask for a bundle whose file is smaller (an import cannot leave one file out of a bundle it refuses).",
+                        text.len() / 1024,
+                        MAX_FILE_TEXT / 1024
+                    ),
+                ));
+            }
             check_text(&label, text)?;
         }
         self.check_definitions()?;
@@ -637,8 +574,9 @@ impl Bundle {
         for (id, text) in &self.actions {
             let label = format!("actions/{id}");
             load(&label, FileKind::Actions, text)?;
-            let keys: Vec<String> =
-                crate::yaml::from_str::<BTreeMap<String, crate::yaml::Value>>(text).map(|m| m.into_keys().collect()).unwrap_or_default();
+            let keys: Vec<String> = crate::yaml::from_str_guarded::<BTreeMap<String, crate::yaml::Value>>(text)
+                .map(|m| m.into_keys().collect())
+                .unwrap_or_default();
             if keys != [id.clone()] {
                 return Err(Refusal::new("does_not_load", format!("{label} must hold exactly the entry `{id}`.")));
             }

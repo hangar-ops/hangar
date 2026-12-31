@@ -698,7 +698,8 @@ impl<S: crate::Scope> Engine<S> {
             let (raw, lf, shape) = file(&rel).ok_or_else(|| EngineError::Conflict(format!("{rel} is gone")))?;
             let after_lf = core::link(&lf, target).map_err(|e| EngineError::Invalid(format!("{rel}: {e}")))?;
             // Exactly one change: the link. Checked on the parsed files, as Change… and routines check theirs.
-            let parse = |t: &str| hangar_core::yaml::from_str::<AutomationSpec>(t).map_err(|e| EngineError::Invalid(format!("{rel}: {e}")));
+            let parse =
+                |t: &str| hangar_core::yaml::from_str_owner::<AutomationSpec>(t).map_err(|e| EngineError::Invalid(format!("{rel}: {e}")));
             let (old_spec, new_spec) = (parse(&lf)?, parse(&after_lf)?);
             let mut want_spec = old_spec.clone();
             want_spec.guidelines.push(target.to_string());
@@ -1261,7 +1262,7 @@ fn guideline_of(rec: &ChangeRecord) -> Option<String> {
 
 /// The id a link edit added to a file's `guidelines:`, if it added one.
 fn link_added(before: &str, after: &str) -> Option<String> {
-    let ids = |t: &str| -> Vec<String> { hangar_core::yaml::from_str::<AutomationSpec>(t).map(|s| s.guidelines).unwrap_or_default() };
+    let ids = |t: &str| -> Vec<String> { hangar_core::yaml::from_str_owner::<AutomationSpec>(t).map(|s| s.guidelines).unwrap_or_default() };
     let old = ids(before);
     ids(after).into_iter().find(|i| !old.contains(i))
 }

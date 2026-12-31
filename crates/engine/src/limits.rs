@@ -200,7 +200,7 @@ fn passed_words(s: &LimitState) -> String {
 
 /// `limits.<kind>.soft` a file's text holds, canonical (cents or seconds).
 pub(crate) fn value_in(kind: Kind, text: &str) -> Option<String> {
-    let spec = hangar_core::yaml::from_str::<AutomationSpec>(text).ok()?;
+    let spec = hangar_core::yaml::from_str_owner::<AutomationSpec>(text).ok()?;
     spec.soft_limit(kind).map(|v| v.to_string())
 }
 

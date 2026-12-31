@@ -4389,18 +4389,19 @@ async fn nothing_is_written_into_the_files_of_an_automation_imported_and_still_p
     let shared = home.join("guidelines/voice.md");
     let imported = std::fs::read_to_string(&own).expect("read");
     let shared_imported = std::fs::read_to_string(&shared).expect("read");
-    // Whatever the tool answers, the automation's own files stay as the import wrote them while it is paused, so Undo
-    // still finds them unchanged; the shared guideline is the home's like any other once the import is applied.
+    // Whatever the tool answers, every file of the import stays as it wrote it while it is open and paused (the shared
+    // guideline too: a description written into it would make Undo refuse, #108 IM-F05).
     for _ in 0..4 {
         h.exec.push_json(json!({ "description": "Sets the tone of every reply, so they read as one voice." }));
     }
     e.describe_pending().await;
     assert_eq!(std::fs::read_to_string(&own).expect("read"), imported);
-    assert_ne!(std::fs::read_to_string(&shared).expect("read"), shared_imported, "a shared file is not left undescribed for good");
-    // Once it is switched on the file is the home's like any other.
+    assert_eq!(std::fs::read_to_string(&shared).expect("read"), shared_imported, "a shared file of an open import is left as written");
+    // Once it is switched on the files are the home's like any other.
     e.set_paused("watch", false).await.expect("switched on");
     e.describe_pending().await;
     assert_ne!(std::fs::read_to_string(&own).expect("read"), imported);
+    assert_ne!(std::fs::read_to_string(&shared).expect("read"), shared_imported, "a shared file is not left undescribed for good");
 }
 
 #[tokio::test]

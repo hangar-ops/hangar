@@ -973,7 +973,8 @@ impl<S: crate::Scope> Engine<S> {
             for (rel, text) in new {
                 let Some(text) = text else { continue };
                 if rel == "automation.yaml" {
-                    c.spec = hangar_core::yaml::from_str(text).map_err(|e| EngineError::Invalid(format!("automation.yaml: {e}")))?;
+                    c.spec =
+                        hangar_core::yaml::from_str_guarded(text).map_err(|e| EngineError::Invalid(format!("automation.yaml: {e}")))?;
                     continue;
                 }
                 let parts: Vec<&str> = rel.split('/').collect();

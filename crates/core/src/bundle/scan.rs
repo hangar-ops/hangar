@@ -13,7 +13,7 @@
 use sha2::Digest as _;
 
 /// One thing found in a file of a bundle.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct Finding {
     /// The file, as the bundle names it.
     pub file: String,
@@ -238,7 +238,8 @@ struct NameFacts {
 
 fn name_facts(name: &str) -> NameFacts {
     let words = name_words(name);
-    let is_pw = |w: &str| matches!(w, "password" | "passwd" | "passphrase" | "pwd");
+    // `pass`, `pw` and `passcode` count as whole words only: `bypass` and `passthrough` are other words.
+    let is_pw = |w: &str| matches!(w, "password" | "passwd" | "passphrase" | "pwd" | "pass" | "pw" | "passcode");
     let is_secret = |w: &str| is_pw(w) || matches!(w, "key" | "token" | "secret" | "credential" | "credentials" | "auth" | "apikey");
     let last = words.last().map_or("", String::as_str);
     let mut secret = words.iter().any(|w| is_secret(w));
@@ -339,12 +340,183 @@ fn random_looking(w: &str) -> bool {
         && entropy(w) >= 3.5
 }
 
+/// The findings of the `name=value` pairs in `text` (one line, or one piece of it).
+fn assignment_findings(file: &str, n: usize, text: &str) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for cap in assignment().captures_iter(text) {
+        let (name, value) = (&cap[1], cap.get(2).or_else(|| cap.get(3)).or_else(|| cap.get(4)).map_or("", |m| m.as_str()));
+        let f = name_facts(name);
+        if !f.secret {
+            continue;
+        }
+        // The secret itself (its name ends in the word) gives away a `-`-joined value and a hex one; a name that only
+        // has the word somewhere is judged on the value's own shape.
+        let hard = credential_like_with(value, 8, f.last && !f.keyish) || (f.password && password_like(value));
+        if hard && !(f.keyish && hex_like(value)) {
+            out.push(Finding::new(file, n, "a secret-named setting with a value", true, &cap[0]));
+        } else if f.last && hex_like(value) {
+            // An id under a name like `cache_key` is probably none; one under `api_key` is.
+            out.push(Finding::new(file, n, "a secret-named setting with a value", !f.keyish, &cap[0]));
+        }
+    }
+    out
+}
+
+/// Clients of a SQL server: the password is the glued `-pVALUE` (a separate `-p` makes them ask).
+const SQL_CLIENTS: &[&str] = &[
+    "mysql",
+    "mariadb",
+    "psql",
+    "mysqldump",
+    "mariadb-dump",
+    "mysqladmin",
+    "mariadb-admin",
+    "mysqlimport",
+    "mariadb-import",
+    "mysqlshow",
+    "mariadb-show",
+    "mysqlcheck",
+    "mariadb-check",
+    "mysqlslap",
+    "mysqlpump",
+];
+
+/// The command a word names: `/usr/bin/mysql`, `mysql.exe`, `$(mysql`, `(mysql`, `{ mysql`, a backtick or a quote before it.
+fn command_name(w: &str) -> String {
+    // A flag is no command (`-pSecret=mysql`); a word like `out=$(mysql` or `x=`mysql` starts the command after its wrapper.
+    let w = if w.starts_with('-') { w } else { w.rsplit(['$', '(', '{', '`', '=']).next().unwrap_or(w) };
+    let w = w.trim_start_matches(['"', '\'']).trim_end_matches(['"', '\'', '`']);
+    let base = w.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    base.strip_suffix(".exe").map(str::to_string).unwrap_or(base)
+}
+
+/// A password given by a flag next to its value, on a command that takes it so:
+///
+/// - `sshpass -p VALUE` (or `-pVALUE`), `docker login -p VALUE`, `mongosh -p VALUE`, `redis-cli -a VALUE`,
+///   `ldapsearch -w VALUE`, `openssl ... -pass pass:VALUE`;
+/// - the glued `-pVALUE` of the SQL clients (a separate `-p` makes them ask).
+///
+/// A command counts only where a command starts: the first word, or the word after a separator (`|`, `;`, `&&`), a
+/// wrapper (`sudo`, `exec`, `env`, `VAR=x`), or an opening `(`, `{`, `$(` or backtick, with `mysql.exe` and a path
+/// included. So `--link mysql -p8080:80` (an argument that is a program's name) is no mysql. A `-p` whose value is a
+/// port or a port mapping (digits, `:` and `.`) is never a password, and `sshpass -e ssh -p 22` ends sshpass at `ssh`.
+/// Returns the command, flag and value, for the finding's hash.
+fn password_flag_word(line: &str) -> Option<String> {
+    const SEPARATORS: [char; 4] = [';', '&', '|', ')'];
+    let quote = |w: &str| w.trim_matches(['"', '\'', '`', ')']).to_string();
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let mut command = String::new();
+    let mut login = false;
+    let mut start = true;
+    // After `sudo`, `exec`, `env`…: its own flags and values (`sudo -u root mysql`) come before the command.
+    let mut wrapper = false;
+    for (i, raw) in words.iter().enumerate() {
+        // `-pSecret;` and `-pSecret)`: the flag is read without the separator that closes the command, then it ends.
+        let ends = raw.ends_with(SEPARATORS);
+        let w = raw.trim_end_matches(SEPARATORS);
+        if w.is_empty() || matches!(w, "(" | "{" | "$(" | "`") {
+            command.clear();
+            login = false;
+            start = true;
+            wrapper = false;
+            continue;
+        }
+        let wrapped = !w.starts_with('-') && w.contains(['$', '(', '{', '`']);
+        let env_assign = !w.starts_with('-') && !wrapped && w.contains('=');
+        let name = command_name(w);
+        let known = (start || wrapped || wrapper)
+            && (matches!(name.as_str(), "sshpass" | "docker" | "mongosh" | "mongo" | "redis-cli" | "openssl")
+                || SQL_CLIENTS.contains(&name.as_str())
+                || (name.starts_with("ldap") && name.len() > 4));
+        if known {
+            command = name;
+            login = false;
+            start = false;
+            wrapper = false;
+        } else if command == "sshpass" && !w.starts_with('-') && matches!(name.as_str(), "ssh" | "scp" | "sftp" | "rsync") {
+            // What follows is ssh's own flags (`-p 2222` is its port).
+            command.clear();
+            start = false;
+        } else {
+            if command == "docker" && w == "login" {
+                login = true;
+            } else if !command.is_empty() {
+                let next = || words.get(i + 1).map(|v| quote(v)).filter(|v| !v.starts_with('-'));
+                let value = match command.as_str() {
+                    "openssl" if matches!(w, "-pass" | "-passin" | "-passout") => {
+                        next().and_then(|v| v.strip_prefix("pass:").map(str::to_string))
+                    }
+                    "sshpass" => flag_value(w, "-p", true, true, next),
+                    "docker" if login => flag_value(w, "-p", true, true, next),
+                    "mongosh" | "mongo" => flag_value(w, "-p", true, false, next),
+                    "redis-cli" => flag_value(w, "-a", true, false, next),
+                    c if c.starts_with("ldap") => flag_value(w, "-w", true, false, next),
+                    c if SQL_CLIENTS.contains(&c) => flag_value(w, "-p", false, true, next),
+                    _ => None,
+                };
+                // A port (`-p3306`, `-p8080:80`, `-p127.0.0.1:80:80`) is not a password.
+                let port = |v: &str| v.chars().all(|c| c.is_ascii_digit() || matches!(c, ':' | '.'));
+                if let Some(v) = value.filter(|v| !v.is_empty() && !placeholder(v) && !port(v)) {
+                    return Some(format!("{command} {w} {v}"));
+                }
+            }
+            // A wrapper, or `VAR=x` before the command, leaves the next word a command's place.
+            let is_wrapper = matches!(name.as_str(), "sudo" | "exec" | "env" | "nohup" | "time" | "command" | "doas");
+            wrapper = wrapper || (start && is_wrapper);
+            start = start && env_assign;
+        }
+        if ends {
+            command.clear();
+            login = false;
+            start = true;
+            wrapper = false;
+        }
+    }
+    None
+}
+
+/// The value of the flag `flag` in word `w`: the next word (`spaced`) or the rest of the word (`glued`).
+fn flag_value(w: &str, flag: &str, spaced: bool, glued: bool, next: impl Fn() -> Option<String>) -> Option<String> {
+    let quote = |v: &str| v.trim_matches(['"', '\'', '`', ')']).to_string();
+    match w.strip_prefix(flag) {
+        Some("") if spaced => next(),
+        Some(rest) if glued && !rest.is_empty() && !rest.starts_with('-') => Some(quote(rest)),
+        _ => None,
+    }
+}
+
+/// The lines of `text` as a reader sees them: a line that ends in `\` goes on in the next, so a command split over
+/// several is one. Each with the number of the line it starts on.
+fn logical_lines(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let (mut cur, mut start) = (String::new(), 0);
+    for (i, l) in text.lines().enumerate() {
+        if cur.is_empty() {
+            start = i + 1;
+        }
+        match l.strip_suffix('\\') {
+            Some(body) => {
+                cur.push_str(body);
+                cur.push(' ');
+            }
+            None => {
+                cur.push_str(l);
+                out.push((start, std::mem::take(&mut cur)));
+            }
+        }
+    }
+    if !cur.is_empty() {
+        out.push((start, cur));
+    }
+    out
+}
+
 /// Everything found in one file's `text`.
 pub fn scan_text(file: &str, text: &str) -> Vec<Finding> {
     let mut out = Vec::new();
-    let lines: Vec<&str> = text.lines().collect();
-    for (i, line) in lines.iter().copied().enumerate() {
-        let n = i + 1;
+    let lines = logical_lines(text);
+    for (i, (n, line)) in lines.iter().enumerate() {
+        let (n, line) = (*n, line.as_str());
         if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") {
             out.push(Finding::new(file, n, "a private key block", true, line));
         }
@@ -362,42 +534,55 @@ pub fn scan_text(file: &str, text: &str) -> Vec<Finding> {
         let words: Vec<&str> = line.split_whitespace().map(trim_word).collect();
         for w in words.windows(2) {
             let value = w[1].trim_matches(['"', '\'', '`']);
+            // `Some(true)`: a credential's shape. `Some(false)`: something after a colon that may be a password or may be a
+            // group (`docker run -u www-data:docker_users`, `-u app:ci`): the owner says.
             let flagged = match w[0] {
-                "-u" | "--user" => value.split_once(':').is_some_and(|(_, pw)| pw.len() >= 4 && !placeholder(pw)),
-                "--password" | "--passwd" | "--token" | "--secret" | "--api-key" | "--apikey" => {
-                    credential_like(value, 8) || password_like(value)
+                "-u" | "--user" => value.split_once(':').and_then(|(_, pw)| {
+                    if placeholder(pw) || pw.chars().all(|c| c.is_ascii_digit()) {
+                        None
+                    } else if credential_like(pw, 8) {
+                        Some(true)
+                    } else {
+                        (pw.len() >= 2).then_some(false)
+                    }
+                }),
+                "--password" | "--passwd" | "--passphrase" | "--pass" | "--token" | "--secret" | "--api-key" | "--apikey" => {
+                    (credential_like(value, 8) || password_like(value)).then_some(true)
                 }
-                _ => false,
+                _ => None,
             };
-            if flagged {
-                out.push(Finding::new(file, n, "a secret given to a command", true, &format!("{} {value}", w[0])));
+            if let Some(hard) = flagged {
+                out.push(Finding::new(file, n, "a secret given to a command", hard, &format!("{} {value}", w[0])));
             }
         }
-        // `NAME=value`, `name: value`, `"name": "value"`, anywhere on the line, as many as it holds: the name tells.
-        for cap in assignment().captures_iter(line) {
-            let (name, value) = (&cap[1], cap.get(2).or_else(|| cap.get(3)).or_else(|| cap.get(4)).map_or("", |m| m.as_str()));
-            let f = name_facts(name);
-            if !f.secret {
-                continue;
-            }
-            // The secret itself (its name ends in the word) gives away a `-`-joined value and a hex one; a name that only
-            // has the word somewhere is judged on the value's own shape.
-            let hard = credential_like_with(value, 8, f.last && !f.keyish) || (f.password && password_like(value));
-            if hard && !(f.keyish && hex_like(value)) {
-                out.push(Finding::new(file, n, "a secret-named setting with a value", true, &cap[0]));
-            } else if f.last && hex_like(value) {
-                // An id under a name like `cache_key` is probably none; one under `api_key` is.
-                out.push(Finding::new(file, n, "a secret-named setting with a value", !f.keyish, &cap[0]));
+        if let Some(word) = password_flag_word(line) {
+            out.push(Finding::new(file, n, "a secret given to a command", true, &word));
+        }
+        // `NAME=value`, `name: value`, `"name": "value"`, anywhere on the line, as many as it holds: the name tells. A
+        // connection string or a query (`Server=x;Pwd=y`, `?user=a&pass=b`) is also read piece by piece, so a bare
+        // value does not swallow the pair after it.
+        let mut found: Vec<Finding> = Vec::new();
+        let mut seen: std::collections::HashSet<Finding> = std::collections::HashSet::new();
+        let mut pieces = vec![line];
+        if line.contains([';', '&']) {
+            pieces.extend(line.split([';', '&']));
+        }
+        for piece in pieces {
+            for f in assignment_findings(file, n, piece) {
+                if seen.insert(f.clone()) {
+                    found.push(f);
+                }
             }
         }
+        out.extend(found);
         // `name:` and nothing else (or a block scalar): the value is the next line.
         if let Some(cap) = bare_name().captures(line)
             && name_facts(&cap[1]).secret
-            && let Some(next) = lines.get(i + 1)
+            && let Some((next_n, next)) = lines.get(i + 1)
         {
             let v = trim_word(next.trim());
             if credential_like(v, 8) || hex_like(v) || (name_facts(&cap[1]).password && password_like(v)) {
-                out.push(Finding::new(file, n + 1, "a secret-named setting with a value", true, v));
+                out.push(Finding::new(file, *next_n, "a secret-named setting with a value", true, v));
             }
         }
         for piece in line.split(|c: char| !word_char(c)).map(|w| w.trim_end_matches(['.', '-'])).filter(|w| !w.is_empty()) {
@@ -507,6 +692,52 @@ mod tests {
         assert!(rules("clone ssh://git@host/o/r?token=abc").iter().any(|r| r.1));
         assert!(rules("password: \"{{x}}realsecret99}}\"").iter().any(|r| r.1));
         assert!(rules("API_KEY=<a>realsecret99</b>").iter().any(|r| r.1) || rules("API_KEY=<a>realsecret99</b>").is_empty());
+        // A user:group pair is no hard finding; a password-looking right side of `-u` is, and `user:pw` is for the owner to say.
+        assert!(rules("docker run -u app:ci image").iter().all(|r| !r.1), "{:?}", rules("docker run -u app:ci image"));
+        assert!(rules("sudo -u deploy:staff make").iter().all(|r| !r.1));
+        // A group with a dash or an underscore is a group, never an unconfirmable finding (#108 review 3.1).
+        for t in ["docker run -u www-data:docker_users image", "docker run -u app:app-group image", "run --user deploy:ci-group x"] {
+            assert!(rules(t).iter().all(|r| !r.1), "{t}: {:?}", rules(t));
+        }
+        assert!(rules(concat!("curl -u admin", ":pw https://example.org")).contains(&("a secret given to a command", false)));
+        assert!(rules(concat!("curl -u admin", ":hunter22 https://example.org")).contains(&("a secret given to a command", true)));
+        // Other flags of the same commands, a docker flag that is no login, and a pass-by-reference are not secrets.
+        for t in [
+            "docker run -p 8080:80 image",
+            "docker login -p $REGISTRY_PW registry",
+            "redis-cli -h host -p 6379 ping",
+            "ldapsearch -x -w $LDAP_PW",
+            "openssl enc -pass env:SECRET_VAR -in f",
+            "openssl enc -pass file:/run/key -in f",
+            "mongosh --port 27017",
+            // A program's name as an argument is no command, and a port is no password (#108 review 3.2, 3.3).
+            "docker run --link mysql -p8080:80 image",
+            "docker run --network mysql -p3306:3306 image",
+            "docker run -e DB_HOST=mysql -p3306:3306 image",
+            "docker run -p127.0.0.1:3306:3306 mysql",
+            "mysql -p3306",
+            "sshpass -e ssh -p 2222 host",
+            "sshpass -f /run/pw ssh -p 22 host",
+            "sshpass -f /run/pw rsync -e 'ssh -p 22' a b",
+        ] {
+            assert!(rules(t).iter().all(|r| !r.1), "{t}: {:?}", rules(t));
+        }
+        // Words that only contain `pass` or `pw`, and the flags of other commands, are not secrets.
+        for t in [
+            "bypass: true and passthrough=enabled-value-1",
+            "bypass_token_count: abc",
+            "mysql -u root -p mydb",
+            "psql -h host -p 5432 -d db",
+            "psql -p5432",
+            "mysql -p$DB_PASS",
+            "sshpass -p \"$PASSWORD\" ssh host",
+            "sshpass -p <password> ssh host",
+            "docker run -u 1000:1000 image",
+            "ls -p /tmp",
+            "the pass is open; ok",
+        ] {
+            assert!(rules(t).iter().all(|r| !r.1), "{t}: {:?}", rules(t));
+        }
         // Names, paths and command substitutions are not keys.
         for t in [
             "mcp__plugin_context7_context7__query-docs",
@@ -549,6 +780,67 @@ mod tests {
         ] {
             assert!(rules(t).iter().all(|r| !r.1), "{t}: {:?}", rules(t));
         }
+    }
+
+    #[test]
+    fn password_like_names_and_flags_are_hard_findings() {
+        // One assert per shape (#108 SE-F01).
+        for t in [
+            "DB_PASS=Tr0ub4dor&3xyz",
+            "DB_PASS: Tr0ub4dor3xyzQ",
+            "pass: Tr0ub4dor3xyzQ",
+            "{\"pass\": \"Tr0ub4dor3xyzQ\"}",
+            "export MYSQL_PW='Tr0ub4dor3xyzQ'",
+            "passcode: Tr0ub4dor3xyzQ",
+            "dbPass = Tr0ub4dor3xyzQ",
+            "sshpass -p 'Tr0ub4dor3xyzQ' ssh host",
+            "sshpass -pTr0ub4dor3xyzQ ssh host",
+            "sudo sshpass -p hunter2 ssh host",
+            "mysql -u root -pTr0ub4dor3xyzQ mydb",
+            "mariadb -pTr0ub4dor3xyzQ",
+            "psql -pTr0ub4dor3xyzQ db",
+            "run --pass Tr0ub4dor3xyzQ",
+            "run --pass=Tr0ub4dor3xyzQ",
+            concat!("run --pass", "word=Tr0ub4dor3xyzQ"),
+            // #108 review F3: one assert per shape.
+            "docker login -u me -p Tr0ub4dor3xyzQ registry.example.org",
+            "redis-cli -h host -a Tr0ub4dor3xyzQ ping",
+            "mongosh --host h -u me -p Tr0ub4dor3xyzQ",
+            "mysqladmin -u root -pTr0ub4dor3xyzQ status",
+            "mysqlimport -pTr0ub4dor3xyzQ db f.txt",
+            "mysqlshow -pTr0ub4dor3xyzQ",
+            "mysqlcheck -pTr0ub4dor3xyzQ --all-databases",
+            "run --passphrase Tr0ub4dor3xyzQ",
+            "ldapsearch -x -D cn=admin -w Tr0ub4dor3xyzQ -b dc=example",
+            "openssl enc -aes-256-cbc -pass pass:Tr0ub4dor3xyzQ -in f",
+            "out=$(mysql -u root -pTr0ub4dor3xyzQ -e 'select 1')",
+            "(mysql -u root -pTr0ub4dor3xyzQ db)",
+            "{ sshpass -p Tr0ub4dor3xyzQ ssh host; }",
+            "x=`mysql -pTr0ub4dor3xyzQ`",
+            "C:\\tools\\mysql.exe -u root -pTr0ub4dor3xyzQ",
+            "mysql -u root \\\n  -pTr0ub4dor3xyzQ db",
+            // The separator that closes a command does not hide its flag (#108 review 3.4).
+            "mysql -u root -pTr0ub4dor3xyzQ; echo done",
+            "mysql -pTr0ub4dor3xyzQ&& echo done",
+            "mysql -pTr0ub4dor3xyzQ|gzip",
+            "sudo -n mysql -pTr0ub4dor3xyzQ",
+            "MYSQL_HOME=/x mysql -pTr0ub4dor3xyzQ",
+            "sshpass \\\n  -p Tr0ub4dor3xyzQ \\\n  ssh host",
+            "Server=db;Database=app;Uid=sa;Pwd=Tr0ub4dor3xyzQ;",
+            "https://example.org/x?user=a&pass=Tr0ub4dor3xyzQ",
+        ] {
+            assert!(rules(t).iter().any(|r| r.1), "{t}: {:?}", rules(t));
+        }
+    }
+
+    #[test]
+    fn a_line_with_many_pairs_is_scanned_without_repeating_itself() {
+        // The findings of one line are collected once each, in time that grows with the line.
+        let line = (0..20_000).map(|i| format!("a{i}=1;")).collect::<String>() + "Pwd=Tr0ub4dor3xyzQ";
+        let started = std::time::Instant::now();
+        let f = scan_text("f.md", &line);
+        assert_eq!(f.iter().filter(|f| f.hard).count(), 1, "{}", f.len());
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
     #[test]

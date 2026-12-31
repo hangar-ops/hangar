@@ -15,7 +15,6 @@ use hangar_core::model::{Case, EventRecord, Run, new_id};
 use hangar_core::spec::automation::{EventSourceSpec, FirstPoll, OnUpdate, TriggerSpec};
 use hangar_core::spec::parse_cron;
 use hangar_store::TriggerState;
-use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::runner::StartRun;
@@ -169,7 +168,7 @@ fn unspent_from<Z: TimeZone>(tz: &Z, schedule: &cron::Schedule, last: DateTime<U
 /// Whether `event` satisfies every `field → regex` rule. Missing fields fail.
 pub fn matches(event: &Value, rules: &std::collections::BTreeMap<String, String>) -> bool {
     rules.iter().all(|(field, pattern)| {
-        let Ok(re) = Regex::new(pattern) else { return false };
+        let Ok(re) = hangar_core::spec::compile_pattern(pattern) else { return false };
         match event.get(field) {
             Some(Value::String(s)) => re.is_match(s),
             Some(Value::Null) | None => false,
@@ -241,6 +240,9 @@ impl Engine {
         self.reload_if_changed();
         // Runs whose process is gone (a foreground `hangar run` that was killed) are settled even while paused (#88 T06-F002).
         self.sweep_orphaned_runs().await;
+        // An import whose `hangar import` was killed halfway is settled the same way (#108 CR-F04).
+        self.settle_stale_imports().await;
+        self.release_kept_imports_now_and_then().await;
         if self.inner.store.paused_all().await.unwrap_or(false) {
             return;
         }
@@ -1152,6 +1154,9 @@ pub(crate) mod tests {
         assert!(!matches(&json!({"title": "[VOTE] 1.0"}), &rules));
         assert!(matches(&json!({"n": 5}), &[("n".to_string(), "^5$".to_string())].into()));
         assert!(matches(&json!({}), &Default::default()));
+        // #108 IM-F01: a pattern too costly to compile at load is not compiled to match either.
+        let costly = [("title".to_string(), r"\w{200}".to_string())].into();
+        assert!(!matches(&json!({"title": "x"}), &costly));
     }
 
     #[test]

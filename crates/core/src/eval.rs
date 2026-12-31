@@ -14,8 +14,6 @@ use crate::spec::AutomationSpec;
 
 /// The folder, inside an automation's, that holds its evals.
 pub const EVALS_DIR: &str = "evals";
-/// The longest regex an expectation may use (in bytes, compiled).
-const REGEX_LIMIT: usize = 1 << 16;
 /// An eval file larger than this is refused.
 pub const MAX_EVAL_BYTES: usize = 256 * 1024;
 
@@ -224,12 +222,10 @@ enum Pattern {
 impl Pattern {
     fn new(p: &str) -> Result<Self, String> {
         match p.strip_prefix('/').and_then(|r| r.strip_suffix('/')).filter(|r| !r.is_empty()) {
-            Some(re) => regex::RegexBuilder::new(re)
-                .case_insensitive(true)
-                .size_limit(REGEX_LIMIT)
-                .build()
-                .map(Pattern::Regex)
-                .map_err(|e| format!("`{p}` is not a valid regex: {e}")),
+            // The same bounds as a definition's patterns: an eval a bundle carries is outside text too.
+            Some(re) => {
+                crate::spec::compile_pattern_with(re, true).map(Pattern::Regex).map_err(|e| format!("`{p}` is not a valid regex: {e}"))
+            }
             None => Ok(Pattern::Text(p.to_lowercase())),
         }
     }
@@ -608,6 +604,14 @@ pub fn changes(base: &Observed, now: &Observed) -> Vec<(char, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #108 review F2: an eval's `/regex/` goes through the same bounds as a definition's patterns.
+    #[test]
+    fn an_evals_regex_has_the_bounds_of_a_definitions_pattern() {
+        assert!(Pattern::new(r"/\x{2014}[a-z]{5}/").is_ok());
+        assert!(Pattern::new(r"/\w{200}/").is_err());
+        assert!(Pattern::new(&format!("/{}/", "a".repeat(301))).is_err());
+    }
 
     fn automation(yaml: &str) -> AutomationSpec {
         crate::yaml::from_str(yaml).expect("automation")

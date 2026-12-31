@@ -161,7 +161,7 @@ fn read_rows(src: &str) -> Result<Vec<Row>, String> {
         #[serde(default)]
         decision_table: Vec<Row>,
     }
-    crate::yaml::from_str::<Only>(src)
+    crate::yaml::from_str_guarded::<Only>(src)
         .map(|o| o.decision_table)
         .map_err(|e| format!("the file does not read as it should ({e}): fix it first, then change the table"))
 }
@@ -179,6 +179,23 @@ fn row_lines(row: &Row) -> Vec<String> {
         out.push(format!("    from: {}", quote(f)));
     }
     out
+}
+
+/// `src` with every row's `from:` taken out, the rest of the file as it was; `src` itself when no row has one. The `from`
+/// ids name decisions in the home that made the table: they mean nothing to another home, and an id a bundle carries
+/// would pass as one of the owner's own (#108). Refused when the table is written in a way Hangar does not edit, or
+/// the file would not read back as the same rows without their `from`.
+pub fn without_from(src: &str) -> Result<String, String> {
+    let rows = read_rows(src)?;
+    if rows.iter().all(|r| r.from.is_none()) {
+        return Ok(src.to_string());
+    }
+    let (lf, shape) = crate::endings::split(src).map_err(|m| format!("the file {m}"))?;
+    let rows: Vec<Row> = rows.into_iter().map(|r| Row { from: None, ..r }).collect();
+    let text = std::iter::once(format!("{KEY}:")).chain(rows.iter().flat_map(row_lines)).collect::<Vec<_>>().join("\n");
+    let out = crate::tag_edit::set_top_entry(&lf, KEY, Some(&text), &[]);
+    let out = read_back(out, &rows, "written without their `from`", "take the `from` out of")?;
+    crate::endings::restore(&out, shape)
 }
 
 /// Add `row` at the end of the table (the key itself, at the end of the file, when there is none yet). Refused when

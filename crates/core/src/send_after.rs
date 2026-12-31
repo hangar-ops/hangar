@@ -144,7 +144,7 @@ pub fn offer(s: &Streak, after: usize) -> Result<Offer, String> {
 
 /// The `send_after:` entry of `action` in an automation file's text.
 pub fn entry_in(src: &str, action: &str) -> Option<SendAfterSpec> {
-    crate::yaml::from_str::<crate::spec::automation::AutomationSpec>(src).ok()?.send_after.get(action).cloned()
+    crate::yaml::from_str_owner::<crate::spec::automation::AutomationSpec>(src).ok()?.send_after.get(action).cloned()
 }
 
 fn entry_lines(action: &str, spec: &SendAfterSpec) -> Vec<String> {

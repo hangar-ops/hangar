@@ -142,7 +142,7 @@ pub(crate) fn sha(text: &str) -> String {
 
 /// The cron a file's text holds, if it loads as an automation on a schedule.
 fn cron_in(text: &str) -> Option<String> {
-    match hangar_core::yaml::from_str::<AutomationSpec>(text).ok()?.trigger {
+    match hangar_core::yaml::from_str_owner::<AutomationSpec>(text).ok()?.trigger {
         TriggerSpec::Schedule { cron, .. } => Some(cron),
         _ => None,
     }
@@ -186,7 +186,7 @@ fn cron_key_value(text: &str) -> Option<&str> {
 
 /// `stale_after_days` a file's text holds, if it loads as an automation with a case lifecycle.
 fn stale_in(text: &str) -> Option<u32> {
-    match hangar_core::yaml::from_str::<AutomationSpec>(text).ok()?.lifecycle {
+    match hangar_core::yaml::from_str_owner::<AutomationSpec>(text).ok()?.lifecycle {
         Some(LifecycleSpec::Case(l)) => l.stale_after_days,
         _ => None,
     }
@@ -204,7 +204,7 @@ fn rewrite_stale(text: &str, from: &str, to: &str, rel: &str) -> Result<String> 
 
 /// The Claude Code model a file's text names in `executor:`.
 fn model_in(text: &str) -> Option<String> {
-    match hangar_core::yaml::from_str::<AutomationSpec>(text).ok()?.executor {
+    match hangar_core::yaml::from_str_owner::<AutomationSpec>(text).ok()?.executor {
         Some(ExecutorSpec::Claude { model, .. }) => model,
         _ => None,
     }

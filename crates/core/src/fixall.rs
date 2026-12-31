@@ -150,7 +150,7 @@ pub fn level_safe(old: &str, new: &str) -> Result<(), Unsafe> {
         return Err(own("it changes nothing"));
     }
     let load = |text: &str, which: &str| -> Result<AutomationSpec, Unsafe> {
-        let spec = yaml::from_str::<AutomationSpec>(text).map_err(|e| own(format!("the file {which} does not parse: {e}")))?;
+        let spec = yaml::from_str_owner::<AutomationSpec>(text).map_err(|e| own(format!("the file {which} does not parse: {e}")))?;
         match spec.validate().into_iter().next() {
             Some(p) => Err(own(format!("the file {which} does not load: {p}"))),
             None => Ok(spec),

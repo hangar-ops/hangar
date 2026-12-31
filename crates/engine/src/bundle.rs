@@ -63,6 +63,8 @@ pub struct ExportReport {
     pub findings: Vec<Finding>,
     pub refused: Option<Refused>,
     pub never: Vec<&'static str>,
+    /// How many rows of the decision table go in `automation.yaml` (the owner's own words; see the warning).
+    pub decision_rows: usize,
 }
 
 /// A written export.
@@ -236,6 +238,18 @@ impl Engine {
         if opts.with_evals && files.keys().any(|p| p.starts_with(&format!("{}/", hangar_core::eval::EVALS_DIR))) {
             warnings.push("The evals are included: they can hold real event text from your runs.".into());
         }
+        // The decision table is the owner's own words, made from their decisions: it goes in, with a warning, and without
+        // the `from` ids (which name decisions of this home and mean nothing, or something false, in another).
+        if !spec.decision_table.is_empty() {
+            warnings.push(format!(
+                "automation.yaml holds the decision table ({} rows): the owner's own rules, in your words, made from how you decided its drafts. They may say more about your work than you mean to share. Each row's `from` id is left out.",
+                spec.decision_table.len()
+            ));
+            if let Some(text) = files.get_mut(hangar_core::layout::AUTOMATION_FILE) {
+                *text = hangar_core::decision_table::without_from(text)
+                    .map_err(|m| refuse("load", format!("the decision table of `{id}` cannot be exported: {m}")))?;
+            }
+        }
         if files.contains_key("guidelines/learned.md") {
             warnings.push(
                 "guidelines/learned.md is included: it holds rules Hangar learned from how you decided its drafts, which may say more about your work than you mean to share."
@@ -324,6 +338,7 @@ impl Engine {
             findings: Vec::new(),
             refused: None,
             never: NEVER.to_vec(),
+            decision_rows: 0,
         };
         let (bundle, warnings) = match self.gather_bundle(id, opts) {
             Ok(g) => g,
@@ -334,7 +349,14 @@ impl Engine {
         };
         // Nothing of an unchecked bundle (its paths, its needs) is shown until it has passed every check.
         if let Err(r) = bundle.check() {
-            report.refused = Some(Refused { kind: if r.kind == "does_not_load" { "load" } else { r.kind }, message: r.message });
+            report.refused = Some(Refused {
+                kind: match r.kind {
+                    "does_not_load" => "load",
+                    "too_big" => "size",
+                    k => k,
+                },
+                message: r.message,
+            });
             return Ok(report);
         }
         report.findings = bundle.soft_findings(&opts.not_secret);
@@ -348,13 +370,24 @@ impl Engine {
         report.warnings = warnings;
         report.files = bundle.labelled().into_iter().map(|(label, t)| FileRow { label, bytes: t.len() }).collect();
         report.needs = hangar_core::bundle::plan::needs(&bundle);
+        report.decision_rows =
+            bundle.automation.get(hangar_core::layout::AUTOMATION_FILE).map_or(0, |t| hangar_core::decision_table::rows_in(t).len());
         Ok(report)
     }
 
     /// Export `id` to a new file: `out`, or `exports/<id>-<stamp>.hangar.yaml` in the home. Never overwrites.
     pub async fn export_automation(&self, id: &str, opts: &ExportOptions, out: Option<&Path>) -> Result<Exported> {
         let (bundle, warnings) = self.gather_bundle(id, opts)?;
-        bundle.check().map_err(|r| refuse(if r.kind == "does_not_load" { "load" } else { r.kind }, r.message))?;
+        bundle.check().map_err(|r| {
+            refuse(
+                match r.kind {
+                    "does_not_load" => "load",
+                    "too_big" => "size",
+                    k => k,
+                },
+                r.message,
+            )
+        })?;
         let pending = bundle.soft_findings(&opts.not_secret);
         if !pending.is_empty() {
             let list = pending.iter().take(5).map(Finding::describe).collect::<Vec<_>>().join("; ");

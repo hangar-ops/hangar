@@ -730,3 +730,177 @@ async fn a_file_that_is_different_bytes_is_changed_even_when_it_reads_the_same_a
     std::fs::write(&file, &bytes).expect("write");
     assert!(matches!(e.import_undo(&done.change).await, Err(EngineError::Conflict(m)) if m.contains("changed since")));
 }
+
+/// Poll (bounded) until `done` says so; the blocking work of an import runs on its own threads.
+async fn until<F: std::future::Future<Output = bool>>(what: &str, mut done: impl FnMut() -> F) {
+    for _ in 0..3000 {
+        if done().await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("never happened: {what}");
+}
+
+/// Poll a request future once, then drop it: a browser tab that closes, a client that hangs up.
+async fn dropped<T>(fut: impl std::future::Future<Output = T>) {
+    assert!(tokio::time::timeout(std::time::Duration::ZERO, fut).await.is_err(), "it was still running when it was dropped");
+}
+
+#[tokio::test]
+async fn an_apply_and_an_undo_whose_request_is_dropped_still_finish() {
+    // #108 IM-F02.
+    let src_home = source_home();
+    let text = bundle_text(&engine(src_home.path())).await;
+    let dst = tempfile::tempdir().expect("tempdir");
+    write(dst.path(), "hangar.yaml", "min_free_disk_gb: 0\n");
+    let e = engine(dst.path());
+    let v = preview(&e, &text).await;
+    dropped(e.import_apply(&apply_of(&v, all_ticks(&v)))).await;
+    until("the import settles as applied", || async { e.last_import("review").await.expect("card").is_some_and(|c| c.state == "applied") })
+        .await;
+    assert!(dst.path().join("automations/review/automation.yaml").exists());
+    assert!(e.registry().automations.contains_key("review"), "loaded without a restart");
+    let card = e.last_import("review").await.expect("card").expect("a card");
+    assert!(card.undo_refused.is_none(), "{card:?}");
+    // The same for Undo.
+    dropped(e.import_undo(&card.change)).await;
+    until("the undo settles as reverted", || async { e.last_import("review").await.expect("card").is_some_and(|c| c.state == "reverted") })
+        .await;
+    assert!(!dst.path().join("automations/review").exists() && !e.registry().automations.contains_key("review"));
+}
+
+/// A journal row an import left `applying`, with the folder and `files` (path, text) written, and `unwritten` journalled
+/// but not yet on disk.
+async fn stale_import(e: &Engine, root: &Path, id: &str, files: &[(&str, &str)], unwritten: &[(&str, &str)]) {
+    use hangar_store::{ChangeFile, ChangeRecord};
+    let mut rows = vec![ChangeFile { file: format!("automations/{id}/"), before: None, after: String::new() }];
+    for (p, t) in files {
+        write(root, p, t);
+        rows.push(ChangeFile { file: (*p).into(), before: None, after: (*t).into() });
+    }
+    rows.extend(unwritten.iter().map(|(p, t)| ChangeFile { file: (*p).into(), before: None, after: (*t).into() }));
+    e.store()
+        .add_change(ChangeRecord {
+            id: format!("c-{id}"),
+            automation_id: hangar_engine::import::IMPORT_HOME.into(),
+            applied_at: chrono::Utc::now(),
+            reverted_at: None,
+            state: "applying".into(),
+            sentence: format!("imported {id}"),
+            files: rows,
+            included: 1,
+            total: 1,
+            widening_offered: 0,
+            widening_ticked: 0,
+            checked: "import".into(),
+            cost_usd: None,
+        })
+        .await
+        .expect("row");
+    e.store().set_trigger_state(id, hangar_store::TriggerState { paused: true, ..Default::default() }).await.expect("state");
+}
+
+#[tokio::test]
+async fn an_import_row_whose_writer_is_gone_is_settled_by_the_tick_undo_and_the_card() {
+    // #108 CR-F04: a `hangar import` killed halfway leaves its row `applying` until the next start.
+    let t = tempfile::tempdir().expect("tempdir");
+    let r = t.path();
+    write(r, "hangar.yaml", "min_free_disk_gb: 0\n");
+    let e = engine(r);
+    // Half written (one of two files): the tick puts it back, once nothing is alive that could be writing it.
+    stale_import(&e, r, "half", &[("automations/half/automation.yaml", "name: Half\n")], &[("automations/half/b.md", "b\n")]).await;
+    {
+        // A `hangar import` of another process holds the foreground lock while it writes: its row is left alone.
+        let _alive = hangar_engine::authority::hold_foreground(r).await.expect("held");
+        e.tick().await;
+        assert_eq!(e.store().change("c-half").await.expect("row").expect("row").state, "applying", "its writer is alive");
+    }
+    e.tick().await;
+    assert_eq!(e.store().change("c-half").await.expect("row").expect("row").state, "rolled_back");
+    assert!(!r.join("automations/half").exists());
+    assert!(!e.store().known_automation_ids().await.expect("ids").contains(&"half".to_string()), "the pause went with it");
+    // Every file written: Undo (which finds it `applying`) settles it as applied, then undoes it.
+    stale_import(&e, r, "whole", &[("automations/whole/automation.yaml", "name: Whole\n")], &[]).await;
+    let card = e.import_undo("c-whole").await.expect("settled, then undone");
+    assert_eq!(card.state, "reverted");
+    assert!(!r.join("automations/whole").exists());
+    // The card of an automation whose import finished writing but was never settled shows it applied.
+    stale_import(&e, r, "shown", &[("automations/shown/automation.yaml", "name: Shown\n")], &[]).await;
+    let card = e.last_import("shown").await.expect("card").expect("a card");
+    assert_eq!(card.state, "applied");
+}
+
+#[tokio::test]
+async fn the_review_names_the_profile_keys_it_reads_whether_or_not_they_are_set_up() {
+    // #108 IM-F04.
+    let src_home = source_home();
+    write(src_home.path(), "guidelines/voice.md", "# Voice\n\nSign as {{profile.name}} of {{profile.team}}.\n");
+    let text = bundle_text(&engine(src_home.path())).await;
+    let dst = tempfile::tempdir().expect("tempdir");
+    write(dst.path(), "hangar.yaml", "min_free_disk_gb: 0\n");
+    write(dst.path(), "profile.yaml", "name: Pat\n");
+    let e = engine(dst.path());
+    let v = preview(&e, &text).await;
+    assert_eq!(v.profile_set, ["name"], "set up here");
+    assert!(v.needs_home.iter().any(|n| n.kind == "profile" && n.id == "team"), "missing here");
+    assert_eq!(v.analysis.needs.profile, ["name", "team"]);
+}
+
+#[tokio::test]
+async fn export_carries_the_decision_table_without_its_from_ids_and_warns() {
+    // #108 SE-F04.
+    let src_home = source_home();
+    write(
+        src_home.path(),
+        "automations/review/automation.yaml",
+        &format!(
+            "{AUTOMATION}decision_table:\n  - about: [security]\n    outcome: tell\n    words: \"Point to the private address.\"\n    from: \"signal:01abc\"\ndraft_check: true\n"
+        ),
+    );
+    let src = engine(src_home.path());
+    src.reload();
+    let report = src.export_preview("review", &Default::default()).expect("preview");
+    assert_eq!(report.decision_rows, 1);
+    assert!(report.warnings.iter().any(|w| w.contains("decision table") && w.contains("1 rows")), "{:?}", report.warnings);
+    let text = src.export_automation("review", &Default::default(), None).await.expect("exports").text;
+    assert!(text.contains("Point to the private address.") && !text.contains("signal:01abc"), "{text}");
+    // Without a table there is nothing to warn about.
+    write(src_home.path(), "automations/review/automation.yaml", AUTOMATION);
+    src.reload();
+    let report = src.export_preview("review", &Default::default()).expect("preview");
+    assert_eq!(report.decision_rows, 0);
+    assert!(!report.warnings.iter().any(|w| w.contains("decision table")));
+}
+
+#[tokio::test]
+async fn a_bundle_full_of_costly_patterns_is_refused_at_once() {
+    // #108 IM-F01, through the engine: the read is refused whatever the file holds.
+    let src_home = source_home();
+    let text = bundle_text(&engine(src_home.path())).await;
+    let mut automation = String::from(
+        "name: Watch\ntrigger:\n  type: event\n  source: { type: command, command: [poll.sh], interval_secs: 600 }\n  match:\n",
+    );
+    for i in 0..200 {
+        automation.push_str(&format!("    k{i}: '\\w{{200}}'\n"));
+    }
+    let mut b = hangar_core::bundle::parse(&text).expect("parses");
+    b.automation.insert("automation.yaml".into(), automation);
+    let dst = tempfile::tempdir().expect("tempdir");
+    write(dst.path(), "hangar.yaml", "min_free_disk_gb: 0\n");
+    let e = engine(dst.path());
+    let started = std::time::Instant::now();
+    let err = e.import_preview(&ImportAsk { text: Some(emit_unchecked(&b)), ..Default::default() }).await.expect_err("refused");
+    assert!(matches!(&err, EngineError::Refused { kind: "does_not_load", message, .. } if message.contains("patterns")), "{err:?}");
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+/// The bundle file of `b` without the exporter's own checks (a hostile file is not written by `emit`).
+fn emit_unchecked(b: &hangar_core::bundle::Bundle) -> String {
+    let indent = |t: &str| t.lines().map(|l| format!("      {l}\n")).collect::<String>();
+    format!(
+        "hangar_bundle: 1\nhangar_version: 0.1.2\nexported_at: 2026-12-31T00:00:00Z\nautomation: {}\nfiles:\n  automation:\n    automation.yaml: |\n{}",
+        b.suggested_id,
+        indent(&b.automation["automation.yaml"])
+    )
+}

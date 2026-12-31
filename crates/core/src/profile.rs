@@ -150,7 +150,7 @@ impl Profile {
     /// a problem; the rest load.
     pub fn parse(text: &str) -> (Profile, Vec<String>) {
         let mut problems = Vec::new();
-        let raw: BTreeMap<String, Written> = match crate::yaml::from_str::<Option<BTreeMap<String, Written>>>(text) {
+        let raw: BTreeMap<String, Written> = match crate::yaml::from_str_owner::<Option<BTreeMap<String, Written>>>(text) {
             Ok(m) => m.unwrap_or_default(),
             Err(e) => return (Profile::default(), vec![e.to_string()]),
         };

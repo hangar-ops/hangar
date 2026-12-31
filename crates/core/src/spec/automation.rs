@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{CheckSpec, check_regex, parse_cron};
+use super::{CheckSpec, check_pattern_count, check_regex, parse_cron};
 use crate::enums::{AccessLevel, Agent, CatchUp, PathAccess, Policy};
 use crate::slug;
 
@@ -342,6 +342,7 @@ impl LifecycleSpec {
         if c.case.trim().is_empty() || c.done_when.trim().is_empty() {
             p.push("lifecycle: `case` and `done_when` are both required (or `lifecycle: single`)".into());
         }
+        check_pattern_count("lifecycle.close", c.close.len(), p);
         for (field, re) in &c.close {
             check_regex(&format!("lifecycle.close.{field}"), re, p);
         }
@@ -416,6 +417,8 @@ impl TriggerSpec {
             }
             TriggerSpec::Event { source, matches, closes_case, .. } => {
                 source.validate(p);
+                check_pattern_count("trigger.match", matches.len(), p);
+                check_pattern_count("trigger.closes_case", closes_case.len(), p);
                 for (field, re) in matches {
                     check_regex(&format!("trigger.match.{field}"), re, p);
                 }

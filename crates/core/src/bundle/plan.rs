@@ -155,17 +155,19 @@ impl Bundle {
     /// The definitions of the bundle, parsed (`check` has already shown they load).
     pub fn parsed(&self) -> Result<Parsed, Refusal> {
         let text = self.automation.get("automation.yaml").ok_or_else(|| does_not_load("The bundle has no automation.yaml.".into()))?;
-        let spec = crate::yaml::from_str(text).map_err(|e| does_not_load(format!("automation.yaml: {e}")))?;
+        let spec = crate::yaml::from_str_guarded(text).map_err(|e| does_not_load(format!("automation.yaml: {e}")))?;
         let packs = self
             .knowledge
             .iter()
-            .map(|(id, t)| crate::yaml::from_str(t).map(|s| (id.clone(), s)).map_err(|e| does_not_load(format!("knowledge `{id}`: {e}"))))
+            .map(|(id, t)| {
+                crate::yaml::from_str_guarded(t).map(|s| (id.clone(), s)).map_err(|e| does_not_load(format!("knowledge `{id}`: {e}")))
+            })
             .collect::<Result<_, _>>()?;
         let actions = self
             .actions
             .iter()
             .map(|(id, t)| {
-                let f: ActionsFile = crate::yaml::from_str(t).map_err(|e| does_not_load(format!("action `{id}`: {e}")))?;
+                let f: ActionsFile = crate::yaml::from_str_guarded(t).map_err(|e| does_not_load(format!("action `{id}`: {e}")))?;
                 f.into_iter().next().ok_or_else(|| does_not_load(format!("action `{id}` is empty"))).map(|(_, a)| (id.clone(), a))
             })
             .collect::<Result<_, _>>()?;
@@ -396,6 +398,35 @@ impl Plan {
     }
 }
 
+/// What a file of a bundle is to the review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileRole {
+    /// A definition, shown whole under "Instructions it brings".
+    Definition,
+    /// A program that may run as the owner: it has its own tick, with its text.
+    RunsAsYou,
+    /// Any other plain file (a reference, a data file): listed, collapsed, with its text.
+    Other,
+}
+
+/// One file the bundle writes.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileInfo {
+    pub label: String,
+    pub role: FileRole,
+    pub bytes: usize,
+    pub lines: usize,
+}
+
+/// The decision table the automation brings, whole.
+#[derive(Debug, Clone, Serialize)]
+pub struct Rules {
+    pub rows: usize,
+    /// The table as YAML (what the automation file parses to; its `from` ids are already left out).
+    pub text: String,
+}
+
 /// What the owner is shown before accepting anything.
 #[derive(Debug, Clone, Serialize)]
 pub struct Analysis {
@@ -407,6 +438,12 @@ pub struct Analysis {
     pub needs: Needs,
     /// What the owner should know that is not a tick.
     pub notes: Vec<String>,
+    /// Every file the bundle writes, so none is out of sight.
+    pub files: Vec<FileInfo>,
+    /// The decision table it brings, whole: its rows are told to its runs as the owner's own rules.
+    pub rules: Option<Rules>,
+    /// `draft_check: true`: one more AI call per run with drafts.
+    pub draft_check: bool,
 }
 
 /// A bundle, a home and the owner's picks, ready to be shown or written.
@@ -486,7 +523,7 @@ impl<'a> Prepared<'a> {
         let mut taken_packs: BTreeSet<String> = home.knowledge.keys().chain(bundle.knowledge.keys()).cloned().collect();
         let mut taken_actions: BTreeSet<String> = bundle.actions.keys().cloned().collect();
         let home_actions: ActionsFile = match &home.actions {
-            Some(t) => crate::yaml::from_str::<Option<ActionsFile>>(t)
+            Some(t) => crate::yaml::from_str_guarded::<Option<ActionsFile>>(t)
                 .map_err(|e| Refusal { kind: "home", message: format!("This home's actions.yaml does not load ({e}); fix it first.") })?
                 .unwrap_or_default(),
             None => ActionsFile::new(),
@@ -612,7 +649,7 @@ impl<'a> Prepared<'a> {
                     packs.insert(kid.clone(), spec.clone());
                     push(kid.clone(), Fate::New);
                 }
-                Some(h) if h.as_deref().and_then(|t| crate::yaml::from_str::<KnowledgeSpec>(t).ok()).as_ref() == Some(spec) => {
+                Some(h) if h.as_deref().and_then(|t| crate::yaml::from_str_guarded::<KnowledgeSpec>(t).ok()).as_ref() == Some(spec) => {
                     push(kid.clone(), Fate::Same);
                 }
                 Some(h) => {
@@ -695,7 +732,17 @@ impl<'a> Prepared<'a> {
         // The automation, with the renames carried into what names them.
         let original = &bundle.automation["automation.yaml"];
         let base_text = rename_mentions(original, &action_renames);
-        let mut spec: AutomationSpec = crate::yaml::from_str(&base_text).map_err(|e| does_not_load(format!("automation.yaml: {e}")))?;
+        // The decision table's `from` ids name decisions of the home that made it: they mean nothing here.
+        let stripped = crate::decision_table::without_from(&base_text).map_err(|m| does_not_load(format!("automation.yaml: {m}")))?;
+        if stripped != base_text {
+            notes.push(
+                "The decision table's `from` ids (the decisions of the other home that made its rows) are left out: they mean nothing here."
+                    .into(),
+            );
+        }
+        let base_text = stripped;
+        let mut spec: AutomationSpec =
+            crate::yaml::from_str_guarded(&base_text).map_err(|e| does_not_load(format!("automation.yaml: {e}")))?;
         spec.knowledge = spec.knowledge.into_iter().map(|k| pack_renames.get(&k).cloned().unwrap_or(k)).collect();
         spec.permissions.actions = rekey(spec.permissions.actions, &action_renames);
         spec.autopilot = rekey(spec.autopilot, &action_renames);
@@ -970,8 +1017,12 @@ impl Prepared<'_> {
         let mut out = spec_ticks(&self.spec);
         // What an action a policy tick lets through is, in its own words, where the owner decides: the bundle's action
         // when it is new here, the home's own when the home already has it.
-        let home_actions: ActionsFile =
-            self.home.actions.as_deref().and_then(|t| crate::yaml::from_str::<Option<ActionsFile>>(t).ok().flatten()).unwrap_or_default();
+        let home_actions: ActionsFile = self
+            .home
+            .actions
+            .as_deref()
+            .and_then(|t| crate::yaml::from_str_guarded::<Option<ActionsFile>>(t).ok().flatten())
+            .unwrap_or_default();
         let describe = |spec: &ActionSpec, whose: &str| -> Vec<String> {
             let mut d = vec![format!("action: {} ({whose})", spec.name)];
             d.push(format!("what it does: {}", serde_json::to_string(&spec.kind).unwrap_or_default()));
@@ -1019,7 +1070,7 @@ impl Prepared<'_> {
         let home_known: BTreeMap<&str, ()> = self.home.knowledge.keys().map(|k| (k.as_str(), ())).collect();
         for kid in &self.spec.knowledge {
             let spec = self.packs.get(kid).cloned().or_else(|| {
-                self.home.knowledge.get(kid).and_then(|t| t.as_deref()).and_then(|t| crate::yaml::from_str::<KnowledgeSpec>(t).ok())
+                self.home.knowledge.get(kid).and_then(|t| t.as_deref()).and_then(|t| crate::yaml::from_str_guarded::<KnowledgeSpec>(t).ok())
             });
             let new = self.packs.contains_key(kid);
             let mut d = spec.as_ref().map(|s| pack_reach(kid, s, &self.home.root)).unwrap_or_default();
@@ -1071,10 +1122,8 @@ impl Prepared<'_> {
         // Files that came with the bundle and are not definitions.
         for (label, text) in self.other_files() {
             let lines = text.lines().count();
-            let mut shown: Vec<String> = text.lines().take(200).map(str::to_string).collect();
-            if lines > 200 {
-                shown.push(format!("... and {} more lines", lines - 200));
-            }
+            // Whole: a file is judged as it will run, never as a cut of it (a file over `MAX_FILE_TEXT` is refused).
+            let shown: Vec<String> = text.lines().map(str::to_string).collect();
             out.push(
                 tick(
                     "runs",
@@ -1129,29 +1178,44 @@ impl Prepared<'_> {
         argv.into_iter().any(|w| paths.iter().any(|p| w.contains(p)))
     }
 
+    /// What a file of the bundle is to the review: a definition (shown in "Instructions it brings"), a program that may
+    /// run as the owner (it has a tick), or any other plain file (listed in "Every other file it writes").
+    fn role_of(&self, label: &str) -> FileRole {
+        let runbook = self.spec.runbook.as_deref();
+        let inside = |prefix: &str, rest: &str| label.strip_prefix(prefix).is_some_and(|p| p == rest);
+        let defs = label.ends_with("/SKILL.md")
+            || label.starts_with("guidelines/")
+            || label.starts_with("knowledge/")
+            || label.starts_with("actions/")
+            || label == "automation/automation.yaml"
+            || runbook.is_some_and(|r| inside("automation/", r));
+        let local_guideline = label.starts_with("automation/guidelines/") && label.ends_with(".md");
+        let text = label_text(self.bundle, label);
+        // A file that can run is a program whatever it is called: the runbook, a skill, a guideline.
+        let runs = (self.bundle.executable.contains(label) && !is_core_definition(label))
+            || text.starts_with("#!")
+            || self.named_in_a_command(label);
+        if runs || !(defs || local_guideline || is_plain_data(label, text, false)) {
+            FileRole::RunsAsYou
+        } else if defs || local_guideline {
+            FileRole::Definition
+        } else {
+            FileRole::Other
+        }
+    }
+
     /// The files of the bundle that are not definitions and may be run: scripts, anything executable, anything else
     /// that is not plain data. `label` is the bundle's name for the file; the text is as bundled.
     fn other_files(&self) -> Vec<(String, &str)> {
-        let runbook = self.spec.runbook.as_deref();
+        self.bundle.labelled().into_iter().filter(|(label, _)| self.role_of(label) == FileRole::RunsAsYou).collect()
+    }
+
+    /// Every file the bundle holds, with what it is to the review.
+    fn files(&self) -> Vec<FileInfo> {
         self.bundle
             .labelled()
             .into_iter()
-            .filter(|(label, _)| {
-                let inside = |prefix: &str, rest: &str| label.strip_prefix(prefix).is_some_and(|p| p == rest);
-                let defs = label.ends_with("/SKILL.md")
-                    || label.starts_with("guidelines/")
-                    || label.starts_with("knowledge/")
-                    || label.starts_with("actions/")
-                    || label == "automation/automation.yaml"
-                    || runbook.is_some_and(|r| inside("automation/", r));
-                let local_guideline = label.starts_with("automation/guidelines/") && label.ends_with(".md");
-                let text = label_text(self.bundle, label);
-                // A file that can run is a program whatever it is called: the runbook, a skill, a guideline.
-                let runs = (self.bundle.executable.contains(label) && !is_core_definition(label))
-                    || text.starts_with("#!")
-                    || self.named_in_a_command(label);
-                runs || !(defs || local_guideline || is_plain_data(label, text, false))
-            })
+            .map(|(label, text)| FileInfo { role: self.role_of(&label), bytes: text.len(), lines: text.lines().count(), label })
             .collect()
     }
 }
@@ -1187,6 +1251,13 @@ impl<'a> Prepared<'a> {
             items: self.items.clone(),
             needs: needs(self.bundle),
             notes: self.notes.clone(),
+            files: self.files(),
+            rules: (!self.spec.decision_table.is_empty()).then(|| Rules {
+                rows: self.spec.decision_table.len(),
+                text: crate::yaml::to_string(&BTreeMap::from([(crate::decision_table::KEY, &self.spec.decision_table)]))
+                    .unwrap_or_default(),
+            }),
+            draft_check: self.spec.draft_check,
         }
     }
 }
@@ -1327,12 +1398,13 @@ impl Prepared<'_> {
             });
         }
         let narrowed = narrow(&self.spec, &ticks, ticked);
-        let base: AutomationSpec = crate::yaml::from_str(&self.base_text).map_err(|e| does_not_load(format!("automation.yaml: {e}")))?;
+        let base: AutomationSpec =
+            crate::yaml::from_str_guarded(&self.base_text).map_err(|e| does_not_load(format!("automation.yaml: {e}")))?;
         let text = if base == narrowed { self.base_text.clone() } else { rewrite(&self.base_text, &base, &narrowed)? };
 
         // The check: what was written is what was meant, and nothing in it is untouched by a tick.
         let written: AutomationSpec =
-            crate::yaml::from_str(&text).map_err(|e| does_not_load(format!("the narrowed automation.yaml would not load: {e}")))?;
+            crate::yaml::from_str_guarded(&text).map_err(|e| does_not_load(format!("the narrowed automation.yaml would not load: {e}")))?;
         if written != narrowed {
             return Err(does_not_load("the narrowed automation.yaml does not read back as what was ticked".into()));
         }
@@ -1467,7 +1539,7 @@ impl Prepared<'_> {
         }
         if added {
             // What is appended reads back as exactly the entries the ticks described.
-            let back: ActionsFile = crate::yaml::from_str::<Option<ActionsFile>>(&after)
+            let back: ActionsFile = crate::yaml::from_str_guarded::<Option<ActionsFile>>(&after)
                 .map_err(|e| does_not_load(format!("the new actions.yaml would not load: {e}")))?
                 .unwrap_or_default();
             for (aid, spec) in &self.action_specs {

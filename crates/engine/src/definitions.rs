@@ -400,7 +400,7 @@ fn agent_defaults_text(text: &str, agent: Agent, model: Option<&str>, effort: Op
             }
             let mut agents = match top_entry(text, "agents") {
                 Some(entry) => {
-                    hangar_core::yaml::from_str::<Doc>(&entry)
+                    hangar_core::yaml::from_str_owner::<Doc>(&entry)
                         .map_err(|e| EngineError::Invalid(format!("hangar.yaml: `agents:` cannot be read: {e}")))?
                         .agents
                 }
@@ -422,7 +422,7 @@ fn executor_in(text: &str) -> Option<ExecutorSpec> {
     struct Doc {
         executor: Option<ExecutorSpec>,
     }
-    hangar_core::yaml::from_str::<Doc>(&top_entry(text, "executor")?).ok()?.executor
+    hangar_core::yaml::from_str_owner::<Doc>(&top_entry(text, "executor")?).ok()?.executor
 }
 
 /// `entry` in place of the `executor:` entry's first line, with that line's trailing comment kept when both are one line.

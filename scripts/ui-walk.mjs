@@ -5287,6 +5287,33 @@ await step("review-blocked", async () => {
   await closeDialog();
 });
 
+await step("review-every-file", async () => {
+  // A global skill with two plain files besides its SKILL.md, and a script of 312 lines: all of it is listed, and whole.
+  const script = `#!/usr/bin/env python3\n${Array.from({ length: 311 }, (_, i) => `# line ${i + 2}`).join("\n")}\n`;
+  const more = {
+    ...ISSUE_MORE,
+    skills: { "check-duplicates": { ...ISSUE_MORE.skills["check-duplicates"], "reference.md": "# How to tell a duplicate\n\nSearch the open issues for the same error text first.\n", "labels.json": '{ "bug": "kind/bug" }\n' } },
+  };
+  await reviewOf(bundleOf("issue-watch", { ...ISSUE_FILES(), "bin/list-issues.py": script }, more));
+  await reviewOpen();
+  await expect(() => b.eval("(() => { const d = document.querySelector('.dialog').textContent; return d.includes('Every other file it writes') && d.includes('skills/check-duplicates/reference.md') && d.includes('skills/check-duplicates/labels.json') && d.includes('global skill'); })()"), "every other file is listed, collapsed, with its size and lines");
+  await expect(() => b.eval("document.querySelector('.dialog .imp-run').textContent.includes('# line 312') && !document.querySelector('.dialog').textContent.includes('more lines')"), "a long script is shown whole, never cut");
+  await shoot("review-every-file");
+  await closeDialog();
+});
+
+await step("review-rules-and-profile", async () => {
+  // The decision table and the draft check it brings, and the profile keys it reads (this home has both).
+  const rules = "decision_table:\n  - about: [security]\n    outcome: tell\n    words: \"Point to the private security address.\"\n    from: \"signal:01abc\"\n  - about: [release]\n    action: github-comment\n    outcome: hold\n    words: \"Release comments wait for me.\"\ndraft_check: true\n";
+  const more = { ...ISSUE_MORE, guidelines: { "issue-voice": "---\ndescription: How replies to issues sound.\n---\n# Issue voice\n\nSign as {{profile.name}}, reply from {{profile.email}}.\n" } };
+  await reviewOf(bundleOf("issue-watch", { ...ISSUE_FILES(), "automation.yaml": ISSUE_YAML() + rules }, more));
+  await reviewOpen();
+  await expect(() => b.eval("(() => { const d = document.querySelector('.dialog').textContent; return d.includes('Reads your profile') && d.includes('email') && d.includes('name'); })()"), "the profile keys it reads are listed even though they are set up here");
+  await expect(() => b.eval("(() => { const d = document.querySelector('.dialog').textContent; return d.includes('Decision table') && d.includes('Release comments wait for me.') && !d.includes('signal:01abc') && d.includes('Draft check is on'); })()"), "the decision table whole, without its from ids, and the draft check");
+  await shoot("review-rules-and-profile");
+  await closeDialog();
+});
+
 await step("review-clash", async () => {
   clashOn();
   try {

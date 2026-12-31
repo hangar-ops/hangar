@@ -106,7 +106,7 @@ pub fn set_top_entry(src: &str, key: &str, entry: Option<&str>, after: &[&str]) 
 pub fn current_tags(src: &str, front_matter: bool) -> Option<Vec<String>> {
     let body = if front_matter { split_front(src).ok()?.map_or("", |(front, _)| front) } else { src };
     let Some(entry) = top_entry(body, "tags") else { return Some(Vec::new()) };
-    let map: std::collections::BTreeMap<String, Option<Vec<String>>> = crate::yaml::from_str(&entry).ok()?;
+    let map: std::collections::BTreeMap<String, Option<Vec<String>>> = crate::yaml::from_str_owner(&entry).ok()?;
     Some(normalize_tags(map.get("tags").cloned().flatten().unwrap_or_default()))
 }
 

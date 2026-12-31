@@ -552,3 +552,76 @@ fn the_segments_of_a_filesystem_path_are_names_and_a_token_in_a_link_is_still_fo
     assert!(soft("see https://hooks.example.org/services/2shcrt8s1t76bh8j22sbwqr0000gp/more\n"));
     assert!(scan::scan_text("x.md", &format!("post to https://hooks.example.org/t?token={}\n", "abc123def456")).iter().any(|f| f.hard));
 }
+
+/// An alias bomb: each level names the one before nine times (about 23 KB of text that expands to about a gigabyte).
+fn yaml_bomb(levels: usize) -> String {
+    let mut s = format!("b0: &a0 [{}]\n", ["x"; 9].join(","));
+    for i in 1..levels {
+        let refs: Vec<String> = (0..9).map(|_| format!("*a{}", i - 1)).collect();
+        s.push_str(&format!("b{i}: &a{i} [{}]\n", refs.join(",")));
+    }
+    s
+}
+
+#[test]
+fn an_alias_bomb_inside_an_inner_yaml_text_is_refused_before_it_is_parsed() {
+    // The bundle file itself is plain: the bomb sits in a text it carries (#108 SF-F01).
+    let bomb = yaml_bomb(9);
+    let fresh = |f: &dyn Fn(&mut Bundle)| {
+        let mut b = fixture();
+        f(&mut b);
+        let started = std::time::Instant::now();
+        let r = b.check();
+        assert!(started.elapsed().as_secs() < 5, "refused at once");
+        r.expect_err("a bomb is refused")
+    };
+    let e = fresh(&|b| {
+        b.automation.insert("automation.yaml".into(), format!("name: x\n{bomb}"));
+    });
+    assert_eq!(e.kind, "does_not_load", "{e:?}");
+    assert!(e.message.contains("alias"), "{e:?}");
+    let e = fresh(&|b| {
+        b.knowledge.insert("project-docs".into(), format!("name: x\n{bomb}"));
+    });
+    assert!(e.message.contains("alias"), "{e:?}");
+    let e = fresh(&|b| {
+        b.actions.insert("notify".into(), format!("notify:\n  name: n\n  type: manual\n{bomb}"));
+    });
+    assert!(e.message.contains("alias"), "{e:?}");
+    let e = fresh(&|b| {
+        b.skills.get_mut("verify-sig").expect("skill").insert("SKILL.md".into(), format!("---\nname: V\n{bomb}---\nBody\n"));
+    });
+    assert!(e.message.contains("alias"), "{e:?}");
+    let e = fresh(&|b| {
+        b.guidelines.insert("voice".into(), format!("---\nname: V\n{bomb}---\nBody\n"));
+    });
+    assert!(e.message.contains("alias"), "{e:?}");
+    let e = fresh(&|b| {
+        b.automation.insert("skills/check-pr/SKILL.md".into(), format!("---\nname: V\n{bomb}---\nBody\n"));
+    });
+    assert!(e.message.contains("alias"), "{e:?}");
+    // The shared function refuses it too, and reads an ordinary text.
+    assert!(crate::yaml::from_str_guarded::<crate::yaml::Value>(&bomb).is_err());
+    assert!(crate::yaml::from_str_guarded::<crate::yaml::Value>("a:\n").is_ok());
+}
+
+/// #108 review 5.1: an anchor that is most of a small file, used three times, is the owner's own business at home, and a
+/// bundle (outside text) still refuses it.
+#[test]
+fn an_owner_s_big_anchor_loads_at_home_and_is_refused_in_a_bundle() {
+    let long = "w".repeat(400);
+    let yaml = format!(
+        "name: Anchor\nsteps:\n  - {{ title: A, instructions: &i \"{long}\" }}\n  - {{ title: B, instructions: *i }}\n  - {{ title: C, instructions: *i }}\n  - {{ title: D, instructions: *i }}\n"
+    );
+    assert!((500..700).contains(&yaml.len()), "{}", yaml.len());
+    let home = tempfile::tempdir().expect("tempdir");
+    let dir = home.path().join("automations/anchor");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(dir.join("automation.yaml"), &yaml).expect("write");
+    let reg = crate::Registry::load(home.path());
+    assert!(reg.automations.contains_key("anchor"), "{:?}", reg.problems);
+    let mut b = fixture();
+    b.automation.insert("automation.yaml".into(), yaml);
+    let e = b.check().expect_err("outside text gets the strict budget");
+    assert!(e.message.contains("alias"), "{e:?}");
+}

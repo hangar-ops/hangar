@@ -740,7 +740,8 @@ fn a_pack_that_pulls_a_long_script_and_an_action_with_limits_are_shown_whole() {
     let pack = ticks.iter().find(|t| t.kind == "pack").expect("pack");
     assert!(pack.detail.iter().any(|l| l.contains("git pull --ff-only")), "{pack:?}");
     let lint = ticks.iter().find(|t| t.words.contains("lint.sh")).expect("the script");
-    assert!(lint.detail.last().is_some_and(|l| l.contains("more lines")), "{lint:?}");
+    assert_eq!(lint.detail.len(), 251, "the script is shown whole, never cut: {}", lint.detail.len());
+    assert_eq!(lint.detail.last().map(String::as_str), Some("echo 249"));
     let comment = find(&ticks, "`github-comment` may be drafted");
     assert!(comment.detail.iter().any(|l| l.starts_with("its limits:")), "{comment:?}");
     // Leaving the command action's program tick off leaves the action out of the home.
@@ -781,4 +782,73 @@ fn a_global_skill_s_script_named_in_a_command_is_a_program() {
         p.ticks().iter().any(|t| t.tier == Tier::RunsAsYou && t.words.contains("skills/verify-sig/scripts/check.txt")),
         "shown as a program"
     );
+}
+
+/// An automation whose decision table has rows made from decisions of another home, with the draft check on.
+fn with_rules() -> Bundle {
+    let mut b = fixture();
+    let yaml = format!(
+        "{AUTOMATION}decision_table:\n  - about: [security]\n    outcome: tell\n    words: \"Point to the private address.\"\n    from: \"signal:01abc\"\n  - about: [release]\n    action: github-comment\n    outcome: hold\n    words: \"Release comments wait for me.\"\n    from: \"run:r1\"\ndraft_check: true\n"
+    );
+    b.automation.insert("automation.yaml".into(), yaml);
+    b
+}
+
+#[test]
+fn the_review_shows_the_decision_table_whole_the_draft_check_and_leaves_the_from_ids_out() {
+    // #108 IM-F04 and AI-F03.
+    let (b, h) = (with_rules(), home());
+    let p = prepared(&b, &h);
+    let a = p.analysis();
+    let rules = a.rules.expect("the table is shown");
+    assert_eq!(rules.rows, 2);
+    assert!(rules.text.contains("Point to the private address.") && rules.text.contains("Release comments wait for me."), "{}", rules.text);
+    assert!(!rules.text.contains("from") && !rules.text.contains("signal:01abc"), "{}", rules.text);
+    assert!(a.draft_check);
+    assert!(a.notes.iter().any(|n| n.contains("`from` ids")), "{:?}", a.notes);
+    // What is written has no `from` either, and still reads as the same rows.
+    let plan = p.build(&all(&p)).expect("builds");
+    let written = &plan.files["automations/pr-review/automation.yaml"].text;
+    assert!(!written.contains("from:") && written.contains("draft_check: true"), "{written}");
+    assert_eq!(plan.spec.decision_table.len(), 2);
+    assert!(plan.spec.decision_table.iter().all(|r| r.from.is_none()));
+    // A bundle with neither says nothing of them.
+    let (plain, h) = (fixture(), home());
+    let a = prepared(&plain, &h).analysis();
+    assert!(a.rules.is_none() && !a.draft_check && !a.notes.iter().any(|n| n.contains("`from` ids")));
+}
+
+#[test]
+fn the_decision_table_loses_only_its_from_ids() {
+    let src = "name: x\ndecision_table:\n  - about: [vote]\n    outcome: hold\n    words: \"w\"\n    from: \"case:1\"\nhealth: []\n";
+    let out = crate::decision_table::without_from(src).expect("strips");
+    assert_eq!(out, "name: x\ndecision_table:\n  - about: [vote]\n    outcome: hold\n    words: \"w\"\nhealth: []\n");
+    assert_eq!(crate::decision_table::without_from(&out).expect("again"), out, "nothing left to strip");
+    let crlf = src.replace('\n', "\r\n");
+    assert!(!crate::decision_table::without_from(&crlf).expect("strips").contains("from"));
+}
+
+#[test]
+fn every_file_is_listed_with_what_it_is_and_scripts_and_references_are_whole() {
+    // #108 IM-F03: a global skill's other files are listed too, each with its size and lines.
+    let (b, h) = (fixture(), home());
+    let a = prepared(&b, &h).analysis();
+    let role = |label: &str| a.files.iter().find(|f| f.label == label).unwrap_or_else(|| panic!("{label} in {:?}", a.files));
+    assert_eq!(role("skills/verify-sig/references/api.md").role, FileRole::Other);
+    assert_eq!(role("skills/verify-sig/references/api.md").lines, 1);
+    assert_eq!(role("automation/skills/check-pr/scripts/lint.sh").role, FileRole::RunsAsYou);
+    assert_eq!(role("automation/automation.yaml").role, FileRole::Definition);
+    assert_eq!(role("skills/verify-sig/SKILL.md").role, FileRole::Definition);
+    assert_eq!(role("guidelines/voice.md").role, FileRole::Definition);
+    assert_eq!(a.files.len(), b.labelled().len(), "no file is missing");
+}
+
+#[test]
+fn a_file_too_long_to_read_whole_is_refused_rather_than_cut() {
+    let mut b = fixture();
+    b.automation.insert("big.md".into(), "line\n".repeat(crate::bundle::MAX_FILE_TEXT / 5 + 1));
+    let e = b.check().expect_err("refused");
+    assert_eq!(e.kind, "too_big", "{e:?}");
+    assert!(e.message.contains("automation/big.md") && e.message.contains("read whole"), "{e:?}");
+    assert!(e.message.contains("smaller or split it") && e.message.contains("cannot leave one file out"), "it says what to do: {e:?}");
 }

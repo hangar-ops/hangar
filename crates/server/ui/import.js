@@ -12,6 +12,8 @@ const mono = (t) => html`<span class="mono">${t}</span>`;
 const words = (t) => (typeof t === "string" ? t.split("`").map((p, i) => (i % 2 ? mono(p) : p)) : t);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const kb = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`);
+/** One file of a bundle, collapsed, its whole text inside. */
+const fileFold = (label, meta, text) => html`<details class="card fold"><summary class="h"><b>${label}</b><span class="muted">${meta}</span></summary><div class="pad">${code(text, { lang: "text", copy: false })}</div></details>`;
 
 // ---- export --------------------------------------------------------------------------------------------------------------
 
@@ -40,7 +42,7 @@ function exportBody(r, opts) {
   return html`<div class="stack">
     <div class="muted">One file you can keep, send or import into another Hangar. It is made from the files as you wrote them.</div>
     <div class="exp-cols">
-      <div class="exp-box"><b>Goes in</b>${goesIn(r.files)}</div>
+      <div class="exp-box"><b>Goes in</b>${goesIn(r.files)}${r.decision_rows ? html`<ul><li>${mono("decision_table")} in automation.yaml <span class="muted">${plural(r.decision_rows, "rule")} in your own words, made from your decisions</span></li></ul>` : ""}</div>
       <div class="exp-box never"><b>Named, never included</b>
         <ul>${conns.map(([c, l]) => html`<li>Connector ${mono(c)} at level ${mono(l)}, by name only</li>`)}${(needs.profile || []).map((k) => html`<li>Profile key ${mono(k)}, never its value</li>`)}${!conns.length && !(needs.profile || []).length ? html`<li class="muted">Nothing</li>` : ""}</ul>
         <b>Never goes in</b><ul>${(r.never || []).map((n) => html`<li>${n}</li>`)}</ul>
@@ -151,6 +153,9 @@ function refusedDialog(name, e) {
 const imp = (t, { disabled = false, on = true, right = "", sub = null } = {}) =>
   html`<div class="imp-row${on ? "" : " off"}${t?.required ? " need" : ""}">${check("", on, { name: `t:${t.id}`, a: disabled ? { disabled: "" } : {} })}<div class="imp-what"><b>${words(t.words)}</b>${sub ?? (t.detail?.length && t.tier !== "runs_as_you" ? html`<div class="sub2">${t.detail.map((l, i) => html`${i ? html`<br>` : ""}${l}`)}</div>` : "")}${t.note ? html`<div class="sub2">${t.note[0].toUpperCase() + t.note.slice(1)}.</div>` : ""}</div>${right}</div>`;
 
+/** Where a file of the bundle lands, in words. */
+const scopeOf = (label) => (label.startsWith("skills/") ? "global skill" : label.startsWith("automation/skills/") ? "its own skill" : "its folder");
+
 const sec = (title, note, body) => html`<div class="imp-sec"><h4>${title} <span class="muted">${note}</span></h4>${body}</div>`;
 
 /** " · made by Hangar 0.1.2 on 28 Dec 2026, 10:15" from the file's own (outside) words; html escapes them. */
@@ -185,7 +190,12 @@ function reviewBody(view, st) {
     return html`${imp({ id: `clash-${c.kind}-${c.id}`, words: html`${c.kind[0].toUpperCase() + c.kind.slice(1)} ${mono(c.id)} differs from yours`, detail: [] }, { disabled: true, sub: "" })}${choice(`pick:${c.kind}:${c.id}`, c.options.map((o) => { const l = typeof labels[o] === "function" ? labels[o](c) : labels[o]; return [o, l[0], l[1], o === cur]; }))}${diff(c.diff)}`;
   };
   const needsHome = view.needs_home.map((n) => html`<div class="imp-row">${checkRing("fail")}<div class="imp-what"><b>${n.kind === "connector" ? "Connector" : "Profile key"} ${mono(n.id)} is not set up here</b><div class="sub2">${n.message}. ${n.kind === "connector" ? "The grant above is still offered. The automation arrives with a problem until you add the connector in Connectors." : "Add it in Settings before it runs."}</div></div></div>`);
-  const files = view.files.filter((f) => /SKILL\.md$|^guidelines\/|\/guidelines\/|runbook|automation\.yaml$/.test(f.label) || f.label.startsWith("automation/"));
+  // Definitions are shown whole under "Instructions it brings"; a program that runs as you with its tick; every other file
+  // in its own list: nothing the bundle writes is out of sight.
+  const role = (label) => view.analysis.files.find((f) => f.label === label)?.role;
+  const files = view.files.filter((f) => role(f.label) === "definition");
+  const others = view.files.filter((f) => role(f.label) === "other");
+  const rules = view.analysis.rules;
   return html`<div class="stack">
     <div class="muted">From ${mono(st.name)}${madeBy(view)}. Nothing has been written.</div>
     <div class="imp-id">${field("Its id here", input(st.id, { mono: true, name: "id" }), { help: st.idTaken ? html`${mono(st.suggested)} was already used here, so Hangar suggests ${mono(st.id)}. Nothing is overwritten; you can change it.` : html`Hangar picks the folder: automations/${st.id}/. You can change the id.` })}</div>
@@ -193,10 +203,11 @@ function reviewBody(view, st) {
     ${sec("What it may reach", "tick each one; one left unticked is left out of the file", html`<div class="stack tight">${grants.map((t) => html`<div class="${t.needs.length ? "imp-rung" : ""}">${imp(t, { on: on(t) })}</div>`)}${grants.length ? "" : html`<div class="muted">Nothing: it only reads its own workspace.</div>`}</div>`)}
     ${packs.length ? sec("Knowledge", "a new pack waits for Reindex: nothing is read, pulled or indexed until you click it", html`<div class="stack tight">${packs.map((t) => html`${imp(t, { on: on(t), right: pill("waits for Reindex", "info"), sub: html`<div class="sub2">${t.detail.map((l, i) => html`${i ? html`<br>` : ""}${l}`)}</div>` })}${view.analysis.clashes.filter((c) => c.kind === "knowledge" && t.words.includes(c.id)).map((c) => choice(`pick:knowledge:${c.id}`, c.options.map((o) => { const l = typeof PICK_LABEL.knowledge[o] === "function" ? PICK_LABEL.knowledge[o](c) : PICK_LABEL.knowledge[o]; return [o, l[0], l[1], o === pickOf(c)]; })))}`)}</div>`) : ""}
     ${runs.length ? sec("Runs as you, outside the sandbox", "each has its own tick, off until you tick it; there is no tick for all", html`<div class="imp-run"><div class="muted">These are programs Hangar starts as you, with your files and your login. Read each one whole before you tick it.</div>${runs.map((t) => html`${imp(t, { on: on(t), sub: t.required ? html`<div class="sub2"><b class="bad">Needed:</b> ${t.required}.</div>` : "" })}${t.detail?.length ? code(t.detail.join("\n"), { lang: "text", copy: false }) : ""}`)}</div>`) : ""}
-    ${sec("Needs from this home", "Hangar never creates these", html`<div class="stack tight">${needsHome.length ? needsHome : html`<div class="imp-row">${checkRing("pass")}<div class="imp-what"><b>Nothing is missing</b><div class="sub2">its connectors and profile keys are set up here</div></div></div>`}</div>`)}
+    ${sec("Needs from this home", "Hangar never creates these", html`<div class="stack tight">${needsHome.length ? needsHome : html`<div class="imp-row">${checkRing("pass")}<div class="imp-what"><b>Nothing is missing</b><div class="sub2">its connectors and profile keys are set up here</div></div></div>`}${view.profile_set?.length ? html`<div class="imp-row">${checkRing("pass")}<div class="imp-what"><b>Reads your profile: ${view.profile_set.map((k, i) => html`${i ? ", " : ""}${mono(k)}`)}</b><div class="sub2">set up here; their values are put into its instructions and stay on this machine</div></div></div>` : ""}</div>`)}
     ${view.analysis.clashes.some((c) => c.kind === "skill" || c.kind === "guideline" || c.kind === "action") ? sec("Names you already have", "nothing is overwritten", html`<div class="stack tight">${view.analysis.clashes.filter((c) => c.kind !== "knowledge").map(clashBlock)}</div>`) : ""}
     ${view.analysis.notes.length ? html`<div class="stack tight">${view.analysis.notes.map((n) => html`<div class="muted">${n}</div>`)}</div>` : ""}
-    ${sec("Instructions it brings", "shown whole; they steer drafts, never what it may do", html`<div class="stack tight">${files.map((f) => html`<details class="card fold"><summary class="h"><b>${f.label}</b><span class="muted">${f.text.split("\n").length} lines</span></summary><div class="pad">${code(f.text, { lang: "text", copy: false })}</div></details>`)}</div>`)}
+    ${sec("Instructions it brings", "shown whole; they steer drafts, never what it may do", html`<div class="stack tight">${rules ? fileFold("Decision table", `${plural(rules.rows, "row")}, told to its runs as rules; shown whole`, rules.text) : ""}${view.analysis.draft_check ? html`<div class="imp-row">${checkRing("info")}<div class="imp-what"><b>Draft check is on</b><div class="sub2">one more AI call per run with drafts, on your default AI tool; it only holds drafts for you</div></div></div>` : ""}${files.map((f) => fileFold(f.label, `${f.lines} lines`, f.text))}</div>`)}
+    ${others.length ? sec("Every other file it writes", "plain files a skill can tell the AI tool to read; shown whole, nothing is cut", html`<div class="stack tight">${others.map((f) => fileFold(mono(f.label), `${scopeOf(f.label)} · ${kb(f.bytes)} · ${plural(f.lines, "line")}`, f.text))}</div>`) : ""}
     ${view.findings.map((f) => html`<div class="imp-row">${check("", st.notSecret.has(f.key), { name: `ns:${f.key}` })}<div class="imp-what"><b>This is not a secret</b><div class="sub2">${mono(f.file)}, line ${f.line}: ${f.rule}. Tick it only if you have looked; the value is never shown here.</div></div></div>`)}
     ${sec("Checked as it would load", "run on the files with nothing written", html`<div class="checks" data-imp-checks>${checksRows(view)}</div>`)}
     <div data-imp-sum>${summary(view, st)}</div>

@@ -77,18 +77,18 @@ pub fn syntax_problem(kind: FileKind, text: &str) -> Option<String> {
     }
     let hint = |e: yaml::Error| crate::registry::yaml_hint(&e.to_string(), text);
     match kind {
-        FileKind::Settings => match yaml::from_str::<Option<Settings>>(text) {
+        FileKind::Settings => match yaml::from_str_guarded::<Option<Settings>>(text) {
             Ok(s) => first(s.unwrap_or_default().validate()),
             Err(e) => Some(hint(e)),
         },
-        FileKind::Connectors => match yaml::from_str::<Option<ConnectorsFile>>(text) {
+        FileKind::Connectors => match yaml::from_str_guarded::<Option<ConnectorsFile>>(text) {
             Ok(m) => m
                 .into_iter()
                 .flatten()
                 .find_map(|(id, c)| crate::slug::validate(&id).err().or_else(|| first(c.validate())).map(|e| format!("{id}: {e}"))),
             Err(e) => Some(hint(e)),
         },
-        FileKind::Actions => match yaml::from_str::<Option<ActionsFile>>(text) {
+        FileKind::Actions => match yaml::from_str_guarded::<Option<ActionsFile>>(text) {
             Ok(m) => m
                 .into_iter()
                 .flatten()
@@ -96,11 +96,11 @@ pub fn syntax_problem(kind: FileKind, text: &str) -> Option<String> {
             Err(e) => Some(hint(e)),
         },
         FileKind::Profile => first(crate::profile::Profile::parse(text).1),
-        FileKind::Automation => match yaml::from_str::<AutomationSpec>(text) {
+        FileKind::Automation => match yaml::from_str_guarded::<AutomationSpec>(text) {
             Ok(s) => first(s.validate()),
             Err(e) => Some(hint(e)),
         },
-        FileKind::Knowledge => match yaml::from_str::<KnowledgeSpec>(text) {
+        FileKind::Knowledge => match yaml::from_str_guarded::<KnowledgeSpec>(text) {
             Ok(s) => first(s.validate()),
             Err(e) => Some(hint(e)),
         },

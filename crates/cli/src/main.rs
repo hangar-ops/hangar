@@ -166,6 +166,9 @@ enum Command {
         /// What to do with a name this home has: kind:id=home|local|rename (kind: skill, guideline, knowledge, action).
         #[arg(long, value_name = "KIND:ID=CHOICE")]
         pick: Vec<String>,
+        /// Print the whole text of every file the bundle writes (each is listed with its lines and hash either way).
+        #[arg(long = "print-files")]
+        print_files: bool,
     },
     /// Try the whole flow on a demo home with sample data: runs, cases, drafts,
     /// action items, health. Offline and free: its `claude` is a fake.
@@ -358,10 +361,10 @@ async fn main() -> Result<()> {
         }
         Command::Profile { command } => profile(&home, command).await,
         Command::Friction { command } => friction(&home, command).await,
-        Command::Import { file, id, accept, not_secret, pick } => {
+        Command::Import { file, id, accept, not_secret, pick, print_files } => {
             use std::io::IsTerminal as _;
             let interactive = std::io::stdin().is_terminal() && accept.is_empty();
-            let args = import::Args { file, id, accept, not_secret, pick, interactive };
+            let args = import::Args { file, id, accept, not_secret, pick, interactive, print_files };
             import::in_home(&home, &mut std::io::stdin().lock(), &mut std::io::stdout(), &args).await
         }
         Command::Export { id, out, with_evals, not_secret } => export(&home, &id, out.as_deref(), with_evals, not_secret).await,

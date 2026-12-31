@@ -358,7 +358,7 @@ pub fn verify_starter(text: &str, ticked: &[String]) -> Result<AutomationSpec, S
 }
 
 fn verify_shape(text: &str, ticked: &[String], item: bool, starter: bool) -> Result<AutomationSpec, String> {
-    let spec: AutomationSpec = serde_norway::from_str(text).map_err(|e| format!("it does not read back: {e}"))?;
+    let spec: AutomationSpec = crate::yaml::from_str_guarded(text).map_err(|e| format!("it does not read back: {e}"))?;
     let caps = &spec.capabilities;
     let checks = [
         (spec.permissions.default == crate::enums::Policy::Never, "a default other than never"),
@@ -411,6 +411,20 @@ fn verify_shape(text: &str, ticked: &[String], item: bool, starter: bool) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #108 review F8: text an AI tool wrote is read through the alias guard.
+    #[test]
+    fn a_composed_automation_with_an_alias_bomb_is_refused_not_expanded() {
+        let mut s = format!("name: x\nb0: &a0 [{}]\n", ["x"; 9].join(","));
+        for i in 1..9 {
+            let refs: Vec<String> = (0..9).map(|_| format!("*a{}", i - 1)).collect();
+            s.push_str(&format!("b{i}: &a{i} [{}]\n", refs.join(",")));
+        }
+        let started = std::time::Instant::now();
+        let err = verify_starter(&s, &[]).expect_err("refused");
+        assert!(err.contains("alias"), "{err}");
+        assert!(started.elapsed().as_secs() < 5);
+    }
 
     fn catalog() -> Catalog {
         Catalog {

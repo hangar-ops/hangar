@@ -22,6 +22,8 @@ pub struct Args {
     pub pick: Vec<String>,
     /// Ask in the terminal instead of reading `--accept`.
     pub interactive: bool,
+    /// Print the whole text of every file the bundle writes.
+    pub print_files: bool,
 }
 
 /// Outside text for one terminal line.
@@ -31,6 +33,11 @@ fn safe(text: &str) -> String {
         .map(|c| if c == '\n' || c == '\t' { ' ' } else { c })
         .filter(|c| !c.is_control())
         .collect()
+}
+
+/// Outside text for a terminal, line breaks and tabs kept: nothing in it can move the cursor or change the screen.
+fn safe_block(text: &str) -> String {
+    hangar_core::kindex::strip_hidden(text).chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).collect()
 }
 
 fn ask(input: &mut dyn BufRead, out: &mut dyn Write, question: &str) -> Result<bool> {
@@ -64,7 +71,7 @@ fn choices_of(picks: &[String]) -> Result<Choices> {
     Ok(c)
 }
 
-fn show(out: &mut dyn Write, v: &ImportView) -> Result<()> {
+fn show(out: &mut dyn Write, v: &ImportView, print_files: bool) -> Result<()> {
     writeln!(out, "\n{} -> `{}`", safe(&v.name), safe(&v.id))?;
     if !v.description.is_empty() {
         writeln!(out, "  {}", safe(&v.description))?;
@@ -72,7 +79,7 @@ fn show(out: &mut dyn Write, v: &ImportView) -> Result<()> {
     writeln!(out, "  It arrives paused. {}", safe(&v.starts))?;
     for t in &v.analysis.ticks {
         let tier = if t.tier == Tier::RunsAsYou { "RUNS AS YOU" } else { "grant" };
-        writeln!(out, "  [{tier}] {}  (key {})", safe(&t.words), t.id)?;
+        writeln!(out, "  [{tier}] {}  (key {})", safe(&t.words), safe(&t.id))?;
         for l in &t.detail {
             writeln!(out, "      {}", safe(l))?;
         }
@@ -88,6 +95,37 @@ fn show(out: &mut dyn Write, v: &ImportView) -> Result<()> {
     }
     for n in &v.needs_home {
         writeln!(out, "  needs: {}", safe(&n.message))?;
+    }
+    if !v.profile_set.is_empty() {
+        let keys: Vec<String> = v.profile_set.iter().map(|k| safe(k)).collect();
+        writeln!(
+            out,
+            "  reads your profile: {} (set up here; the values go into its instructions and stay on this machine)",
+            keys.join(", ")
+        )?;
+    }
+    if v.analysis.draft_check {
+        writeln!(out, "  draft check is on: one more AI call per run with drafts, on your default AI tool; it only holds drafts for you")?;
+    }
+    if let Some(r) = &v.analysis.rules {
+        writeln!(out, "  decision table ({} rows, told to its runs as your own rules):", r.rows)?;
+        for l in safe_block(&r.text).lines() {
+            writeln!(out, "      {l}")?;
+        }
+    }
+    // Every file it writes, so none is out of sight: where it is, how long, and a hash to compare it by.
+    writeln!(out, "  files it writes (a program that runs as you is printed above, whole; every file's text with --print-files):")?;
+    for f in &v.files {
+        writeln!(out, "      {}  {} lines, {} bytes, sha256 {}", safe(&f.label), f.lines, f.bytes, f.hash)?;
+    }
+    if print_files {
+        for f in &v.files {
+            writeln!(out, "\n  ===== {} =====", safe(&f.label))?;
+            // Every line of the file is indented under a marker: nothing in it can pass for a line of Hangar's own.
+            for l in safe_block(&f.text).trim_end_matches('\n').split('\n') {
+                writeln!(out, "  | {l}")?;
+            }
+        }
     }
     Ok(())
 }
@@ -123,7 +161,7 @@ async fn run_with(
     let mut view = engine.import_preview(&ask_for).await.map_err(|e| anyhow::anyhow!("{}", safe(&e.to_string())))?;
     ask_for =
         ImportAsk { text: None, pid: Some(view.pid.clone()), id: Some(view.id.clone()), choices: choices.clone(), ..ImportAsk::default() };
-    show(out, &view)?;
+    show(out, &view, args.print_files)?;
 
     if args.interactive {
         // A clash: keep the default, or the other way.
@@ -320,6 +358,7 @@ mod tests {
             pick: vec!["skill:verify=local".into()],
             id: Some("mine".into()),
             interactive: false,
+            print_files: false,
         };
         let mut out = Vec::new();
         run(&e, &mut Cursor::new(""), &mut out, &a).await.expect("imports");
@@ -466,5 +505,62 @@ mod tests {
         run(&e, &mut Cursor::new(answers), &mut out, &args(file, true)).await.expect("imports");
         let out = String::from_utf8(out).expect("utf8");
         assert!(out.contains("skipped:") && out.contains("Let it run as you") && out.contains("waits for your Reindex"), "{out}");
+    }
+
+    /// A bundle with a decision table, the draft check, a profile key and a long script, to read before importing.
+    async fn full_review(dir: &std::path::Path) -> PathBuf {
+        let src = dir.join("src3");
+        write(&src, "hangar.yaml", "min_free_disk_gb: 0\n");
+        write(&src, "profile.yaml", "name: Pat\n");
+        write(
+            &src,
+            "automations/rules/automation.yaml",
+            "name: Rules\ndraft_check: true\nhealth: [{ name: ok, command: [sh, scripts/long.sh] }]\ndecision_table:\n  - about: [release]\n    outcome: tell\n    words: \"Release notes wait for me.\"\n    from: \"signal:01abc\"\n",
+        );
+        write(&src, "automations/rules/runbook.md", "Sign as {{profile.name}}.\n");
+        let long: String =
+            std::iter::once(format!("#{}\n", "!/usr/bin/env python3")).chain((0..300).map(|i| format!("echo {i}\n"))).collect();
+        write(&src, "automations/rules/scripts/long.sh", &long);
+        let out = dir.join("rules.hangar.yaml");
+        engine(&src).export_automation("rules", &Default::default(), Some(&out)).await.expect("exports");
+        out
+    }
+
+    #[tokio::test]
+    async fn the_review_prints_the_rules_the_profile_keys_every_file_and_a_script_whole() {
+        // #108 IM-F03, IM-F04 and AI-F03, from a terminal.
+        let t = tempfile::tempdir().expect("tempdir");
+        let file = full_review(t.path()).await;
+        let e = target(t.path());
+        write(&t.path().join("dst"), "profile.yaml", "name: Pat\n");
+        e.reload();
+        let mut out = Vec::new();
+        run(&e, &mut Cursor::new(""), &mut out, &Args { print_files: true, ..args(file.clone(), false) }).await.expect("dry run");
+        let out = String::from_utf8(out).expect("utf8");
+        assert!(out.contains("reads your profile: name"), "{out}");
+        assert!(out.contains("draft check is on"), "{out}");
+        assert!(
+            out.contains("decision table (1 rows") && out.contains("Release notes wait for me.") && !out.contains("signal:01abc"),
+            "{out}"
+        );
+        assert!(out.contains("automation/scripts/long.sh  301 lines") && out.contains("sha256 "), "{out}");
+        // The script is printed whole, never cut: the first and the last line of it.
+        assert!(out.contains("  | echo 0\n") && out.contains("  | echo 299\n") && !out.contains("more lines"), "{out}");
+        assert!(out.contains("===== automation/runbook.md =====") && out.contains("  | Sign as {{profile.name}}."), "{out}");
+        // Every line of a printed file is under the marker, so none can pass for one of Hangar's own lines.
+        assert!(
+            out.split("===== ").skip(1).all(|f| f.lines().skip(1).take_while(|l| !l.is_empty()).all(|l| l.starts_with("  | "))),
+            "{out}"
+        );
+        // Without the flag the list is there and the texts of the plain files are not.
+        let mut out = Vec::new();
+        run(&e, &mut Cursor::new(""), &mut out, &args(file, false)).await.expect("dry run");
+        let out = String::from_utf8(out).expect("utf8");
+        assert!(out.contains("automation/runbook.md  1 lines") && !out.contains("=====") && !out.contains("Sign as"), "{out}");
+    }
+
+    #[test]
+    fn outside_text_for_a_terminal_keeps_line_breaks_and_loses_escapes() {
+        assert_eq!(safe_block("a\n\tb\u{1b}[31mc\u{7}"), "a\n\tb[31mc");
     }
 }

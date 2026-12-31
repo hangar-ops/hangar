@@ -81,7 +81,7 @@ fn split_front_matter(text: &str) -> Result<(Option<yaml::Value>, &str), String>
         return Ok((None, text));
     };
     // The opening fence is line 1: a leading line break keeps every reported line a line of the file.
-    let front: yaml::Value = yaml::from_str(&format!("\n{front}")).map_err(|e| format!("front matter: {e}"))?;
+    let front: yaml::Value = yaml::from_str_guarded(&format!("\n{front}")).map_err(|e| format!("front matter: {e}"))?;
     let body = tail.split_once('\n').map_or("", |(_, b)| b);
     Ok((Some(front), body))
 }

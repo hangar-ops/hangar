@@ -52,7 +52,7 @@ pub(crate) fn rewrite(text: &str, from: &str, to: &str, rel: &str) -> Result<Str
     }
     let forwards = core::cron_of_entry(to).is_some();
     if forwards {
-        if !matches!(hangar_core::yaml::from_str::<AutomationSpec>(text).map(|s| s.trigger), Ok(TriggerSpec::Manual)) {
+        if !matches!(hangar_core::yaml::from_str_owner::<AutomationSpec>(text).map(|s| s.trigger), Ok(TriggerSpec::Manual)) {
             return Err(EngineError::Conflict(format!("{rel} is no longer started by hand, so nothing was changed")));
         }
     } else if core::cron_of_entry(from).is_none() {
@@ -78,7 +78,7 @@ pub(crate) fn words(value: &str) -> String {
 /// What a schedule widens, as words, checked from the parsed files: `edited` must differ from `original` in
 /// its trigger only, and that difference is the one widening Hangar shows (never silent, never another).
 pub(crate) fn widening_check(original: &str, edited: &str, rel: &str) -> Result<Vec<String>> {
-    let parse = |t: &str| hangar_core::yaml::from_str::<AutomationSpec>(t).map_err(|e| EngineError::Invalid(format!("{rel}: {e}")));
+    let parse = |t: &str| hangar_core::yaml::from_str_owner::<AutomationSpec>(t).map_err(|e| EngineError::Invalid(format!("{rel}: {e}")));
     let (old, new) = (parse(original)?, parse(edited)?);
     let mut same = old.clone();
     same.trigger = new.trigger.clone();

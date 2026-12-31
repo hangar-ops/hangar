@@ -90,6 +90,10 @@ pub struct Blocked {
 pub struct FileText {
     pub label: String,
     pub text: String,
+    pub bytes: usize,
+    pub lines: usize,
+    /// The first 16 hex digits of the text's SHA-256, to tell two copies of a file apart.
+    pub hash: String,
 }
 
 /// An import as shown to the owner.
@@ -110,10 +114,21 @@ pub struct ImportView {
     /// What `hangar check` would say about the home with these ticks written.
     pub checks: Vec<String>,
     pub needs_home: Vec<HomeNeed>,
+    /// The profile keys it reads that this home has (their values are put into its instructions and stay here).
+    pub profile_set: Vec<String>,
     /// Random-looking strings the owner may confirm are not secrets.
     pub findings: Vec<Finding>,
     pub blocked: Option<Blocked>,
     pub hash: String,
+}
+
+/// What a bundle comes to against a home with the owner's picks, before any tick is judged by the owner.
+struct Judged {
+    analysis: Analysis,
+    spec: hangar_core::spec::AutomationSpec,
+    findings: Vec<Finding>,
+    checks: Vec<String>,
+    blocked: Option<Blocked>,
 }
 
 /// An import that was written.
@@ -289,20 +304,12 @@ impl Engine {
             .collect()
     }
 
-    /// Read a bundle (or look again at a kept one) and show what importing it would do. Writes nothing.
-    pub async fn import_preview(&self, ask: &ImportAsk) -> Result<ImportView> {
-        let (pid, bundle) = match (&ask.pid, &ask.text) {
-            (Some(pid), _) => (pid.clone(), self.kept_import(pid)?),
-            (None, Some(text)) => {
-                let bundle = hangar_core::bundle::parse(text).map_err(of_refusal)?;
-                (self.keep_import(bundle.clone()), bundle)
-            }
-            (None, None) => return Err(EngineError::Invalid("an import needs the file's text or a kept import".into())),
-        };
-        let home = self.home_facts(&bundle).await?;
-        let id = ask.id.clone().unwrap_or_else(|| Self::suggest_id(&bundle, &home));
+    /// What the owner is shown for a bundle, a home and the picks so far: the plan worked out on the files alone. Runs on a
+    /// blocking thread: checking, preparing and building cost what the bundle's size and patterns say, never the
+    /// async threads' time.
+    fn judge_import(&self, bundle: &Bundle, home: &Home, id: &str, ask: &ImportAsk) -> Result<Judged> {
         let confirmed: BTreeSet<String> = ask.not_secret.iter().cloned().collect();
-        let prepared = Prepared::new(&bundle, &home, &id, &ask.choices).map_err(of_refusal)?;
+        let prepared = Prepared::new(bundle, home, id, &ask.choices).map_err(of_refusal)?;
         let analysis = prepared.analysis();
         let spec = bundle.parsed().map_err(of_refusal)?.spec;
         let findings = bundle.soft_findings(&confirmed);
@@ -320,6 +327,24 @@ impl Engine {
             blocked =
                 Some(Blocked { kind: "secret_maybe", message: "A string looks random, like a key: say whether it is a secret.".into() });
         }
+        Ok(Judged { analysis, spec, findings, checks, blocked })
+    }
+
+    /// Read a bundle (or look again at a kept one) and show what importing it would do. Writes nothing.
+    pub async fn import_preview(&self, ask: &ImportAsk) -> Result<ImportView> {
+        let (pid, bundle) = match (&ask.pid, &ask.text) {
+            (Some(pid), _) => (pid.clone(), self.kept_import(pid)?),
+            (None, Some(text)) => {
+                let text = text.clone();
+                let bundle = self.blocking(move |_| hangar_core::bundle::parse(&text)).await?.map_err(of_refusal)?;
+                (self.keep_import(bundle.clone()), bundle)
+            }
+            (None, None) => return Err(EngineError::Invalid("an import needs the file's text or a kept import".into())),
+        };
+        let home = self.home_facts(&bundle).await?;
+        let id = ask.id.clone().unwrap_or_else(|| Self::suggest_id(&bundle, &home));
+        let (b2, h2, id2, ask2) = (bundle.clone(), home.clone(), id.clone(), ask.clone());
+        let Judged { analysis, spec, findings, checks, blocked } = self.blocking(move |e| e.judge_import(&b2, &h2, &id2, &ask2)).await??;
         let reg = self.registry();
         let mut needs_home = Vec::new();
         for (c, level) in &analysis.needs.connectors {
@@ -331,8 +356,11 @@ impl Engine {
                 });
             }
         }
+        let mut profile_set = Vec::new();
         for k in &analysis.needs.profile {
-            if !reg.profile.values.contains_key(k) {
+            if reg.profile.values.contains_key(k) {
+                profile_set.push(k.clone());
+            } else {
                 needs_home.push(HomeNeed {
                     kind: "profile",
                     id: k.clone(),
@@ -350,9 +378,20 @@ impl Engine {
             exported_at: hangar_core::kindex::strip_hidden(&bundle.exported_at),
             starts: starts_words(&spec),
             analysis,
-            files: bundle.labelled().into_iter().map(|(label, text)| FileText { label, text: text.to_string() }).collect(),
+            files: bundle
+                .labelled()
+                .into_iter()
+                .map(|(label, text)| FileText {
+                    label,
+                    bytes: text.len(),
+                    lines: text.lines().count(),
+                    hash: hash_hex(&[text]).chars().take(16).collect(),
+                    text: text.to_string(),
+                })
+                .collect(),
             checks,
             needs_home,
+            profile_set,
             findings,
             blocked,
             hash,
@@ -360,7 +399,17 @@ impl Engine {
     }
 
     /// Write an import for the owner's ticks. Under the edits lock, on the plan worked out again from the home as it is now.
+    ///
+    /// The write runs in a task the engine owns, so a request that is dropped (a closed tab, a timeout, a cancelled
+    /// future) does not stop it halfway: it finishes, or rolls itself back, and settles its journal row either way.
     pub async fn import_apply(&self, ask: &ImportApply) -> Result<ImportedView> {
+        let (me, ask) = (self.clone(), ask.clone());
+        tokio::spawn(async move { me.import_apply_owned(&ask).await })
+            .await
+            .map_err(|e| EngineError::Io(format!("the import task stopped: {e}")))?
+    }
+
+    async fn import_apply_owned(&self, ask: &ImportApply) -> Result<ImportedView> {
         let _one_at_a_time = self.inner.edits.lock().await;
         let bundle = self.kept_import(&ask.pid)?;
         let home = self.home_facts(&bundle).await?;
@@ -371,14 +420,20 @@ impl Engine {
                 "This home changed since the file was shown (an id, a skill, a pack or an action): open it again.",
             ));
         }
-        let confirmed: BTreeSet<String> = ask.not_secret.iter().cloned().collect();
-        if !bundle.soft_findings(&confirmed).is_empty() {
-            return Err(refuse("secret_maybe", false, "A string that looks random has not been confirmed as not a secret."));
-        }
-        let prepared = Prepared::new(&bundle, &home, &ask.id, &ask.choices).map_err(of_refusal)?;
         let ticked: BTreeSet<String> = ask.ticked.iter().cloned().collect();
-        let plan = prepared.build(&ticked).map_err(of_refusal)?;
-        let seen: BTreeSet<String> = self.new_problems(&plan).into_iter().collect();
+        let (b2, h2, a2, t2) = (bundle.clone(), home.clone(), ask.clone(), ticked.clone());
+        let (plan, total, seen) = self
+            .blocking(move |e| -> Result<(Plan, usize, BTreeSet<String>)> {
+                let confirmed: BTreeSet<String> = a2.not_secret.iter().cloned().collect();
+                if !b2.soft_findings(&confirmed).is_empty() {
+                    return Err(refuse("secret_maybe", false, "A string that looks random has not been confirmed as not a secret."));
+                }
+                let prepared = Prepared::new(&b2, &h2, &a2.id, &a2.choices).map_err(of_refusal)?;
+                let plan = prepared.build(&t2).map_err(of_refusal)?;
+                let seen: BTreeSet<String> = e.new_problems(&plan).into_iter().collect();
+                Ok((plan, prepared.ticks().len(), seen))
+            })
+            .await??;
         let name = plan.spec.name.clone();
 
         let id = plan.id.clone();
@@ -399,7 +454,7 @@ impl Engine {
             sentence: format!("imported {id}"),
             files,
             included: u32::try_from(ticked.len()).unwrap_or(u32::MAX),
-            total: u32::try_from(prepared.ticks().len()).unwrap_or(u32::MAX),
+            total: u32::try_from(total).unwrap_or(u32::MAX),
             widening_offered: n,
             widening_ticked: n,
             checked: "import".into(),
@@ -454,10 +509,17 @@ impl Engine {
                 let _ = self.inner.store.roll_back_change(&change, None).await;
                 return Err(e);
             }
+            // What could not be put back stays, with the automation paused and its packs held. The row is settled now,
+            // as rolled back with those files kept and named (the audit), so nothing later reads the files that are
+            // still there as an import that took effect.
+            self.settle_stuck(&change, &stuck, &id, &held).await;
             return Err(refuse(
                 "stuck",
                 false,
-                format!("{e}. These files still have the import: put them back by hand, or restart Hangar to retry: {}", stuck.join("; ")),
+                format!(
+                    "{e}. These files still have the import and are kept (the automation stays paused): remove them by hand: {}",
+                    stuck.join("; ")
+                ),
             ));
         }
         let audit = AuditEntry::new(
@@ -483,6 +545,22 @@ impl Engine {
             reindex: plan.new_packs.clone(),
             left_out: plan.left_out.clone(),
         })
+    }
+
+    /// Settle an import row whose files could not all be put back: rolled back, the files that stayed named in the audit
+    /// (`change.rolled_back`, as the startup settle does for a file it keeps).
+    ///
+    /// The automation's pause and its packs' holds stay in the store while those files do; the audit names the automation
+    /// and the held packs so that [`Self::release_kept_imports`] can give them back once the files are gone.
+    async fn settle_stuck(&self, change: &str, stuck: &[String], id: &str, held: &[String]) -> bool {
+        let audit = AuditEntry::new(
+            "hangar",
+            "change.rolled_back",
+            format!("change:{change}"),
+            json!({ "change": change, "kept": stuck, "id": id, "held": held }),
+        );
+        let store = &self.inner.store;
+        self.settle_with_audits(vec![audit], |a| store.roll_back_change_audits(change, a)).await.unwrap_or(false)
     }
 
     /// Give the store back what an import took: the holds this import took, and the id's state.
@@ -712,7 +790,7 @@ impl Engine {
             }
         }
         for f in rec.files.iter().filter(|f| f.file == hangar_core::layout::ACTIONS_FILE) {
-            let added: Vec<String> = hangar_core::yaml::from_str::<Option<hangar_core::spec::action::ActionsFile>>(&f.after)
+            let added: Vec<String> = hangar_core::yaml::from_str_guarded::<Option<hangar_core::spec::action::ActionsFile>>(&f.after)
                 .ok()
                 .flatten()
                 .unwrap_or_default()
@@ -720,7 +798,9 @@ impl Engine {
                 .filter(|k| {
                     f.before
                         .as_deref()
-                        .and_then(|b| hangar_core::yaml::from_str::<Option<hangar_core::spec::action::ActionsFile>>(b).ok().flatten())
+                        .and_then(|b| {
+                            hangar_core::yaml::from_str_guarded::<Option<hangar_core::spec::action::ActionsFile>>(b).ok().flatten()
+                        })
                         .is_none_or(|b| !b.contains_key(k))
                 })
                 .collect();
@@ -771,9 +851,9 @@ impl Engine {
     }
 
     /// The files Hangar writes nothing of its own into (no description) so that an Undo still finds each as the import
-    /// left it, or `None` when that cannot be told (then nothing is written this time). While the import is being
-    /// written every file of it counts; once it is applied only the automation's own folder does, and only while the
-    /// automation is paused: the shared skills, guidelines and actions are the home's like any other.
+    /// left it, or `None` when that cannot be told (then nothing is written this time). Every file of an open import
+    /// counts, the shared skills, guidelines and packs it added too (a description written into one would make Undo
+    /// refuse), while the import is being written and while it is applied and the automation is still paused.
     pub(crate) async fn open_import_files(&self) -> Option<BTreeSet<PathBuf>> {
         let rows = match self.inner.store.open_change_files(IMPORT_HOME).await {
             Ok(r) => r,
@@ -782,13 +862,12 @@ impl Engine {
                 return None;
             }
         };
-        let mut by_change: BTreeMap<String, (bool, Vec<String>)> = BTreeMap::new();
-        for (change, state, file) in rows {
-            let e = by_change.entry(change).or_insert_with(|| (state == "applying", Vec::new()));
-            e.1.push(file);
+        let mut by_change: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (change, _state, file) in rows {
+            by_change.entry(change).or_default().push(file);
         }
         let mut out = BTreeSet::new();
-        for (applying, files) in by_change.values() {
+        for files in by_change.values() {
             let id = files.iter().find_map(|f| {
                 f.strip_prefix("automations/")?.strip_suffix("/automation.yaml").filter(|id| !id.contains('/')).map(String::from)
             });
@@ -796,10 +875,7 @@ impl Engine {
             if !self.inner.store.trigger_state(&id).await.is_ok_and(|s| s.paused) {
                 continue;
             }
-            let own = format!("automations/{id}/");
-            out.extend(
-                files.iter().filter(|f| !f.ends_with('/') && (*applying || f.starts_with(&own))).map(|f| self.layout().root().join(f)),
-            );
+            out.extend(files.iter().filter(|f| !f.ends_with('/')).map(|f| self.layout().root().join(f)));
         }
         Some(out)
     }
@@ -823,8 +899,49 @@ impl Engine {
         })
     }
 
+    /// Settle the imports whose writer is gone, while Hangar keeps running: a `hangar import` killed halfway (kill -9, a
+    /// closed terminal) leaves its journal row `applying` with some of its files written, and nothing else would finish
+    /// it until the next start. Called by every tick, by Undo and by the card; returns how many rows it settled.
+    ///
+    /// A writer of this process holds the edits lock for as long as it writes, so a lock that is free means none is;
+    /// a `hangar import` of another process holds the foreground lock while it writes, so the same free
+    /// `recovery_gate` the run sweep asks (`sweep_orphaned_runs`) means none is alive. What is settled is what the
+    /// startup settles: every file at its new text took effect, anything else is put back.
+    pub(crate) async fn settle_stale_imports(&self) -> usize {
+        let Ok(_one_at_a_time) = self.inner.edits.try_lock() else { return 0 };
+        self.settle_stale_imports_locked().await
+    }
+
+    /// [`Self::settle_stale_imports`] by a caller that holds the edits lock.
+    async fn settle_stale_imports_locked(&self) -> usize {
+        let open = || async {
+            let rows = self.inner.store.applying_changes().await.unwrap_or_default();
+            rows.into_iter().filter(|r| r.automation_id == IMPORT_HOME).collect::<Vec<ChangeRecord>>()
+        };
+        if open().await.is_empty() {
+            return 0;
+        }
+        let Ok(_gate) = crate::authority::recovery_gate(self.layout().root()) else { return 0 };
+        // Read again under the gate: a row another process settled, or began, while this one waited is not the one seen.
+        let rows = open().await;
+        let mut settled = 0;
+        for rec in &rows {
+            if self.settle_import_row(rec).await {
+                settled += 1;
+            }
+        }
+        if settled > 0 {
+            self.reload();
+            self.inner.bus.publish("registry", None);
+            self.inner.bus.publish("change", None);
+        }
+        settled
+    }
+
     /// The last import that made this automation, for its page.
     pub async fn last_import(&self, automation_id: &str) -> Result<Option<ImportCard>> {
+        // A row left `applying` by a writer that is gone is settled before the card is drawn from it.
+        self.settle_stale_imports().await;
         let prefix = format!("{}/{automation_id}/automation.yaml", hangar_core::layout::AUTOMATIONS_DIR);
         let rows = self.inner.store.changes_touching(IMPORT_HOME, &prefix, 5).await?;
         match rows.iter().find(|r| automation_of(r).as_deref() == Some(automation_id)) {
@@ -835,16 +952,30 @@ impl Engine {
 
     /// Undo an import: every file goes back to its exact bytes, only while each is as the import left it, and only while
     /// nothing outside the import uses what it made.
+    ///
+    /// Like the apply, it runs in a task the engine owns: a dropped request does not leave it halfway.
     pub async fn import_undo(&self, change_id: &str) -> Result<ImportCard> {
+        let (me, change) = (self.clone(), change_id.to_string());
+        tokio::spawn(async move { me.import_undo_owned(&change).await })
+            .await
+            .map_err(|e| EngineError::Io(format!("the undo task stopped: {e}")))?
+    }
+
+    async fn import_undo_owned(&self, change_id: &str) -> Result<ImportCard> {
         let _one_at_a_time = self.inner.edits.lock().await;
         // What is on disk now, not what was loaded a while ago: another automation may have linked what the import added.
         self.reload();
-        let rec = self.import_row(change_id).await?;
+        let mut rec = self.import_row(change_id).await?;
+        if rec.state == "applying" {
+            // A writer that is gone left it so (this process's own writer holds the lock taken above): settle it first.
+            self.settle_stale_imports_locked().await;
+            rec = self.import_row(change_id).await?;
+        }
         if rec.state != "applied" {
-            return Err(EngineError::Conflict(if rec.state == "reverted" {
-                "this import is already undone".into()
-            } else {
-                format!("this import is {}, not applied", rec.state)
+            return Err(EngineError::Conflict(match rec.state.as_str() {
+                "reverted" => "this import is already undone".into(),
+                "applying" => "this import is still being written by another Hangar process: try again when it has finished".into(),
+                other => format!("this import is {other}, not applied"),
             }));
         }
         if let Some(why) = self.undo_problem(&rec).await? {
@@ -911,7 +1042,10 @@ impl Engine {
     pub(crate) async fn settle_import_row(&self, rec: &ChangeRecord) -> bool {
         let r2 = rec.clone();
         let Ok(state) = self.blocking(move |e| e.import_state(&r2)).await else { return false };
-        let Some(state) = state else { return false };
+        let Some(state) = state else {
+            self.warn_import_unsettled("an import row names a file that is not a path inside the home");
+            return false;
+        };
         let id = automation_of(rec).unwrap_or_default();
         if state.kept.is_empty() && state.all_new {
             let audit = AuditEntry::new(
@@ -928,7 +1062,7 @@ impl Engine {
         }
         let r3 = rec.clone();
         if !self.blocking(move |e| e.import_put_back(&r3)).await.unwrap_or(false) {
-            tracing::warn!("an import from before a stop could not be put back, the next start tries again");
+            self.warn_import_unsettled("an import from before a stop could not be put back");
             return false;
         }
         // What the owner kept stays held and paused; the rest of the store is given back.
@@ -942,11 +1076,92 @@ impl Engine {
                 "hangar",
                 "change.rolled_back",
                 format!("change:{}", rec.id),
-                json!({ "change": rec.id, "kept": state.kept }),
+                json!({ "change": rec.id, "kept": state.kept, "id": id, "held": packs_of(rec) }),
             )]
         };
         let store = &self.inner.store;
         self.settle_with_audits(audits, |a| store.roll_back_change_audits(&rec.id, a)).await.unwrap_or(false)
+    }
+
+    /// Say that an import row cannot be settled: it is tried by every tick, so it is said once in ten minutes.
+    fn warn_import_unsettled(&self, what: &str) {
+        let now = self.inner.clock.mono();
+        let due = {
+            let mut at = self.inner.import_warned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let due = at.is_none_or(|t| now.since(t) >= Duration::from_secs(600));
+            if due {
+                *at = Some(now);
+            }
+            due
+        };
+        if due {
+            tracing::warn!("{what}; it is tried again until it can be settled");
+        }
+    }
+
+    /// The tick's look at [`Self::release_kept_imports`], at most once a minute.
+    pub(crate) async fn release_kept_imports_now_and_then(&self) {
+        let now = self.inner.clock.mono();
+        let due = {
+            let mut at = self.inner.import_kept_checked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let due = at.is_none_or(|t| now.since(t) >= Duration::from_secs(60));
+            if due {
+                *at = Some(now);
+            }
+            due
+        };
+        if due {
+            self.release_kept_imports().await;
+        }
+    }
+
+    /// Give back what the files an import left behind (rolled back, "kept": `change.rolled_back` with an `id` and the
+    /// `held` packs) were holding in the store, once those files are gone: the automation's pause when its folder is
+    /// gone and nothing loaded has its id, each pack's hold when its folder is gone. A row with everything given back is
+    /// marked with an `import.kept_released` entry. Returns how many rows it finished.
+    pub(crate) async fn release_kept_imports(&self) -> usize {
+        use hangar_store::AuditFilter;
+        let list = |prefix: &str, limit: usize| {
+            self.inner.store.list_audit(AuditFilter { action_prefix: Some(prefix.into()), limit: Some(limit), ..Default::default() })
+        };
+        let (Ok(kept), Ok(done)) = (list("change.rolled_back", 200).await, list("import.kept_released", 1000).await) else { return 0 };
+        let done: BTreeSet<String> = done.iter().filter_map(|a| a.detail["change"].as_str().map(String::from)).collect();
+        let root = self.layout().root().to_path_buf();
+        let mut finished = 0;
+        for a in kept {
+            let (Some(change), Some(id)) = (a.detail["change"].as_str(), a.detail["id"].as_str()) else { continue };
+            // Only an import's row, and only what it named: ids that are plain names, never a path.
+            if done.contains(change) || hangar_core::slug::validate(id).is_err() {
+                continue;
+            }
+            if !self.inner.store.change(change).await.ok().flatten().is_some_and(|r| r.automation_id == IMPORT_HOME) {
+                continue;
+            }
+            let mut all = true;
+            for k in a.detail["held"].as_array().into_iter().flatten().filter_map(|k| k.as_str()) {
+                if hangar_core::slug::validate(k).is_err() {
+                    continue;
+                }
+                if root.join(hangar_core::layout::KNOWLEDGE_DIR).join(k).exists() {
+                    all = false;
+                } else {
+                    let _ = self.inner.store.release_knowledge(k).await;
+                }
+            }
+            if root.join(hangar_core::layout::AUTOMATIONS_DIR).join(id).exists() || self.registry().automations.contains_key(id) {
+                all = false;
+            } else {
+                let _ = self.inner.store.forget_trigger_state(id).await;
+            }
+            if all {
+                self.audit("hangar", "import.kept_released", format!("change:{change}"), json!({ "change": change, "id": id })).await;
+                finished += 1;
+            }
+        }
+        if finished > 0 {
+            self.inner.bus.publish("change", None);
+        }
+        finished
     }
 
     /// Where each file of an import row stands: `None` when one cannot be read.
@@ -1012,4 +1227,136 @@ fn remove_empty_tree(path: &Path) -> std::io::Result<()> {
         }
     }
     std::fs::remove_dir(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use hangar_store::{ChangeFile, Store};
+
+    use super::*;
+
+    fn engine(root: &Path) -> Engine {
+        std::fs::write(root.join("hangar.yaml"), "min_free_disk_gb: 0\n").expect("write");
+        Engine::builder(root).store(Store::in_memory().expect("store")).build().expect("engine")
+    }
+
+    async fn row(e: &Engine, id: &str, files: Vec<ChangeFile>) {
+        let rec = ChangeRecord {
+            id: id.into(),
+            automation_id: IMPORT_HOME.into(),
+            applied_at: chrono::Utc::now(),
+            reverted_at: None,
+            state: "applying".into(),
+            sentence: format!("imported {id}"),
+            files,
+            included: 0,
+            total: 0,
+            widening_offered: 0,
+            widening_ticked: 0,
+            checked: "import".into(),
+            cost_usd: None,
+        };
+        e.store().add_change(rec).await.expect("row");
+    }
+
+    fn file(p: &str, after: &str) -> ChangeFile {
+        ChangeFile { file: p.into(), before: None, after: after.into() }
+    }
+
+    /// #108 review F4: a tick during a live apply of this process (which holds the edits lock) settles nothing.
+    #[tokio::test]
+    async fn a_tick_during_a_live_apply_settles_nothing() {
+        let t = tempfile::tempdir().expect("tempdir");
+        let e = engine(t.path());
+        std::fs::create_dir_all(t.path().join("automations/live")).expect("mkdir");
+        std::fs::write(t.path().join("automations/live/automation.yaml"), "name: Live\n").expect("write");
+        row(&e, "c-live", vec![file("automations/live/automation.yaml", "name: Live\n")]).await;
+        {
+            let _writing = e.inner.edits.lock().await;
+            assert_eq!(e.settle_stale_imports().await, 0);
+            assert_eq!(e.store().change("c-live").await.expect("row").expect("row").state, "applying");
+        }
+        assert_eq!(e.settle_stale_imports().await, 1, "no writer holds the lock now");
+        assert_eq!(e.store().change("c-live").await.expect("row").expect("row").state, "applied");
+        assert_eq!(e.settle_stale_imports().await, 0, "and a settled row is not settled twice");
+    }
+
+    /// An import whose files could not all be put back is settled as rolled back with those files named, never as applied.
+    #[tokio::test]
+    async fn an_import_that_could_not_be_put_back_is_settled_as_kept_not_applied() {
+        let t = tempfile::tempdir().expect("tempdir");
+        let e = engine(t.path());
+        row(&e, "c-stuck", vec![file("automations/s/automation.yaml", "name: S\n")]).await;
+        assert!(e.settle_stuck("c-stuck", &["automations/s/automation.yaml: permission denied".into()], "s", &[]).await);
+        assert_eq!(e.store().change("c-stuck").await.expect("row").expect("row").state, "rolled_back");
+        assert!(e.store().applying_changes().await.expect("rows").is_empty());
+        let audits = e.store().list_audit(Default::default()).await.expect("audit");
+        let said = audits.iter().find(|a| a.action == "change.rolled_back").expect("an audit entry");
+        assert!(said.detail.to_string().contains("permission denied"), "{said:?}");
+        assert_eq!(e.settle_stale_imports().await, 0, "the files that stayed are not read as an import that took effect");
+    }
+
+    /// #108 review 4.1: what a kept import held in the store is given back once its files are gone, and not before.
+    #[tokio::test]
+    async fn what_a_kept_import_held_is_released_once_its_files_are_gone() {
+        let t = tempfile::tempdir().expect("tempdir");
+        let e = engine(t.path());
+        std::fs::create_dir_all(t.path().join("automations/kept1")).expect("mkdir");
+        std::fs::create_dir_all(t.path().join("knowledge/pk")).expect("mkdir");
+        row(&e, "c-kept", vec![file("automations/kept1/automation.yaml", "name: K\n")]).await;
+        e.store().set_trigger_state("kept1", hangar_store::TriggerState { paused: true, ..Default::default() }).await.expect("state");
+        e.store().hold_knowledge("pk", chrono::Utc::now()).await.expect("hold");
+        assert!(e.settle_stuck("c-kept", &["automations/kept1/automation.yaml: denied".into()], "kept1", &["pk".into()]).await);
+        // The files are still there: the pause and the hold stay.
+        assert_eq!(e.release_kept_imports().await, 0);
+        assert!(e.store().known_automation_ids().await.expect("ids").contains(&"kept1".to_string()));
+        assert!(e.store().knowledge_held("pk").await.expect("held"));
+        // The pack's folder goes first: its hold is given back, the automation's pause is not.
+        std::fs::remove_dir_all(t.path().join("knowledge/pk")).expect("rm");
+        assert_eq!(e.release_kept_imports().await, 0);
+        assert!(!e.store().knowledge_held("pk").await.expect("held"));
+        assert!(e.store().known_automation_ids().await.expect("ids").contains(&"kept1".to_string()));
+        // Then the automation's: everything is given back, once.
+        std::fs::remove_dir_all(t.path().join("automations/kept1")).expect("rm");
+        assert_eq!(e.release_kept_imports().await, 1);
+        assert!(!e.store().known_automation_ids().await.expect("ids").contains(&"kept1".to_string()), "the id is free again");
+        assert_eq!(e.release_kept_imports().await, 0, "and not again");
+        let audits = e.store().list_audit(Default::default()).await.expect("audit");
+        assert!(audits.iter().any(|a| a.action == "import.kept_released"));
+    }
+
+    /// #108 review 4.2: a row that names a path outside the home is warned about like any other that cannot be settled.
+    #[tokio::test]
+    async fn a_row_with_a_path_outside_the_home_is_warned_about_not_silently_skipped() {
+        let t = tempfile::tempdir().expect("tempdir");
+        let e = engine(t.path());
+        row(&e, "c-odd", vec![file("automations/../outside.md", "x\n")]).await;
+        assert!(e.inner.import_warned.lock().expect("lock").is_none());
+        assert_eq!(e.settle_stale_imports().await, 0);
+        assert!(e.inner.import_warned.lock().expect("lock").is_some(), "said");
+    }
+
+    /// A row that cannot be put back is tried by every tick but said once in a while.
+    #[tokio::test]
+    async fn a_row_that_cannot_be_put_back_is_warned_about_once_in_a_while() {
+        let t = tempfile::tempdir().expect("tempdir");
+        let e = engine(t.path());
+        let dir = t.path().join("automations/half");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("automation.yaml"), "name: Half\n").expect("write");
+        row(&e, "c-half", vec![file("automations/half/automation.yaml", "name: Half\n"), file("automations/half/b.md", "b\n")]).await;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+        if std::fs::write(dir.join("probe"), "x").is_ok() {
+            return; // a user that ignores permissions (root) cannot make a removal fail this way
+        }
+        assert_eq!(e.settle_stale_imports().await, 0, "it cannot be put back, so it stays for the next tick");
+        let first = *e.inner.import_warned.lock().expect("lock");
+        assert!(first.is_some(), "said");
+        assert_eq!(e.settle_stale_imports().await, 0);
+        assert_eq!(*e.inner.import_warned.lock().expect("lock"), first, "not said again at the next tick");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert_eq!(e.settle_stale_imports().await, 1, "and settled as soon as it can be");
+    }
 }

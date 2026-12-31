@@ -292,7 +292,7 @@ pub fn file_problem(file: &str, text: &str) -> Option<String> {
 
 fn spec_of(files: &Files) -> Result<AutomationSpec, String> {
     let text = files.get("automation.yaml").cloned().flatten().ok_or("automation.yaml is missing")?;
-    crate::yaml::from_str::<AutomationSpec>(&text).map_err(|e| format!("automation.yaml: {e}"))
+    crate::yaml::from_str_guarded::<AutomationSpec>(&text).map_err(|e| format!("automation.yaml: {e}"))
 }
 
 fn ids_of(evidence: &[Evidence], tiers: &[Tier]) -> BTreeSet<String> {
@@ -342,7 +342,7 @@ fn front_matter(text: &str) -> Result<Option<serde_json::Map<String, serde_json:
         );
     }
     let (front, _) = crate::tag_edit::split_front(text)?.ok_or("its front matter cannot be read")?;
-    let value: crate::yaml::Value = crate::yaml::from_str(front).map_err(|e| format!("its front matter does not parse: {e}"))?;
+    let value: crate::yaml::Value = crate::yaml::from_str_guarded(front).map_err(|e| format!("its front matter does not parse: {e}"))?;
     let mapping = match value {
         crate::yaml::Value::Mapping(m) => m,
         crate::yaml::Value::Null => return Ok(Some(Default::default())),

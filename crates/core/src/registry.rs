@@ -426,8 +426,9 @@ struct Loader {
     overlay: BTreeMap<PathBuf, Option<String>>,
 }
 
-/// The largest definition file Hangar reads (YAML aliases can also expand a
-/// small file a lot; the parser's own limits cover that).
+/// The largest definition file Hangar reads. A small file can still expand a lot through YAML aliases, which the
+/// parser's own limits do not stop: definitions are read through `yaml::from_str_owner`, which refuses an alias
+/// that repeats more than the file holds.
 pub const MAX_DEFINITION_BYTES: u64 = 1024 * 1024;
 
 impl Loader {
@@ -468,7 +469,7 @@ impl Loader {
     fn settings(&mut self) -> Settings {
         let path = self.layout.settings();
         let Some(text) = self.read(&path, Some("settings"), None) else { return Settings::default() };
-        match yaml::from_str::<Option<Settings>>(&text) {
+        match yaml::from_str_owner::<Option<Settings>>(&text) {
             Ok(s) => {
                 let s = s.unwrap_or_default();
                 for m in s.validate() {
@@ -489,7 +490,7 @@ impl Loader {
         F: serde::de::DeserializeOwned + IntoIterator<Item = (String, T)>,
     {
         let Some(text) = self.read(path, Some(kind), None) else { return BTreeMap::new() };
-        let parsed = match yaml::from_str::<Option<F>>(&text) {
+        let parsed = match yaml::from_str_owner::<Option<F>>(&text) {
             Ok(m) => m,
             Err(e) => {
                 self.problem(path, Some(kind), None, yaml_hint(&e.to_string(), &text));
@@ -561,7 +562,7 @@ impl Loader {
                 self.problem(&dir, Some("knowledge"), Some(&id), format!("has no {}", layout::KNOWLEDGE_FILE));
                 continue;
             };
-            match yaml::from_str::<KnowledgeSpec>(&text) {
+            match yaml::from_str_owner::<KnowledgeSpec>(&text) {
                 Ok(spec) => {
                     let problems = spec.validate();
                     if problems.is_empty() {
@@ -586,7 +587,7 @@ impl Loader {
                 self.problem(&dir, Some("automation"), Some(&id), format!("has no {}", layout::AUTOMATION_FILE));
                 continue;
             };
-            let spec = match yaml::from_str::<AutomationSpec>(&text) {
+            let spec = match yaml::from_str_owner::<AutomationSpec>(&text) {
                 Ok(s) => s,
                 Err(e) => {
                     self.problem(&path, Some("automation"), Some(&id), yaml_hint(&e.to_string(), &text));

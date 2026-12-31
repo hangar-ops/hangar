@@ -370,12 +370,12 @@ pub fn contract_from(rows: &[Row]) -> Result<ContractSpec, String> {
 
 /// The `autopilot:` entry of `action` in an automation file's text.
 pub fn entry_in(src: &str, action: &str) -> Option<AutopilotSpec> {
-    crate::yaml::from_str::<crate::spec::automation::AutomationSpec>(src).ok()?.autopilot.get(action).cloned()
+    crate::yaml::from_str_owner::<crate::spec::automation::AutomationSpec>(src).ok()?.autopilot.get(action).cloned()
 }
 
 /// The policy `permissions:` gives `action` in an automation file's text.
 pub fn policy_in(src: &str, action: &str) -> Option<Policy> {
-    crate::yaml::from_str::<crate::spec::automation::AutomationSpec>(src).ok().map(|s| s.permissions.policy_for(action))
+    crate::yaml::from_str_owner::<crate::spec::automation::AutomationSpec>(src).ok().map(|s| s.permissions.policy_for(action))
 }
 
 /// `permissions:` with `action: <policy>`, nothing else changed.
