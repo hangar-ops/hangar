@@ -239,6 +239,13 @@ pub fn group_key(d: &Draft) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_new_reason_says_why_in_words() {
+        for a in [Alone::Checked, Alone::TableHeld, Alone::TableUnread, Alone::SearchesMail] {
+            assert!(a.reason().len() > 20, "{a:?}");
+        }
+    }
+
     use super::*;
     use crate::model::{DeliveryTarget, ResolvedMessage};
 

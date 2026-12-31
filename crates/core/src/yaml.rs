@@ -229,6 +229,24 @@ impl<'de> Visitor<'de> for Count<'_> {
 
 #[cfg(test)]
 mod tests {
+    /// Every kind of node the counter can be handed costs, whatever the parser emits, and a refusal reads plainly.
+    #[test]
+    fn the_counter_counts_every_kind_and_a_refusal_reads_plainly() {
+        use super::{Count, Guard, guard};
+        use serde::de::Visitor as _;
+        type E = serde::de::value::Error;
+        let seen = std::cell::Cell::new(0);
+        let c = || Count { seen: &seen, limit: 100 };
+        c().visit_bytes::<E>(b"abc").expect("bytes");
+        c().visit_none::<E>().expect("none");
+        assert_eq!(seen.get(), 5, "three bytes and their node, and a none");
+        assert_eq!(format!("{}", &c() as &dyn serde::de::Expected), "a YAML value");
+        assert!(Count { seen: &seen, limit: 4 }.visit_none::<E>().is_err(), "over the budget");
+        assert_eq!(Guard::Empty.to_string(), "the file is empty");
+        assert_eq!(Guard::Other("line 1: bad".into()).to_string(), "line 1: bad");
+        assert!(matches!(guard("x: 1.5\ny: ~\n"), Ok(())), "floats and nulls are counted, not refused");
+    }
+
     fn bomb() -> String {
         let mut s = format!("b0: &a0 [{}]\n", ["x"; 9].join(","));
         for i in 1..9 {

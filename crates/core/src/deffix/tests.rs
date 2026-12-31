@@ -364,3 +364,10 @@ fn a_fix_may_not_loosen_the_pages_of_a_contract() {
         assert!(why.contains("page action") && why.contains("by hand"), "{what}: {why}");
     }
 }
+
+/// Text inside a block scalar is text, even where it looks like an anchor: only the lines after it count again.
+#[test]
+fn a_block_scalars_lines_are_text_and_the_next_key_counts_again() {
+    let uses = yaml_indirections("a: |\n  &x not an anchor\n\n  *y nor an alias\nb: &z v\nc: *z\n");
+    assert_eq!(uses, ["&z", "*z"], "{uses:?}");
+}

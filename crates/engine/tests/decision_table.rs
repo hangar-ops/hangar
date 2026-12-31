@@ -148,6 +148,7 @@ async fn a_draft_a_row_holds_is_never_offered_with_buttons_or_batched() {
     let d = h.e.store().list_drafts(DraftFilter::default()).await.expect("drafts").remove(0);
     let cache = hangar_engine::decision_table::TableCache::default();
     assert_eq!(h.e.table_hold(&d, &cache).await, Some(hangar_engine::decision_table::TableHold::Held));
+    assert_eq!(h.e.table_hold(&d, &cache).await, Some(hangar_engine::decision_table::TableHold::Held), "read once per run");
     // The row, read now, keeps it out of a chat, with or without the note Hangar wrote on it.
     assert_eq!(h.e.remote_refusal(&d).await, Some(hangar_core::remote::Refusal::TableHeld));
     let unnoted = hangar_core::model::Draft { outcome: None, ..d.clone() };
@@ -167,6 +168,12 @@ async fn a_draft_a_row_holds_is_never_offered_with_buttons_or_batched() {
     assert_eq!(h.e.remote_refusal(&noted).await, None, "no live cause: the note keeps nothing out");
     let approve = hangar_core::model::Draft { policy: Policy::Approve, ..noted.clone() };
     assert_eq!(h.e.remote_refusal(&approve).await, None);
+    // An action set to never since is offered nowhere, as a batch would not take it either.
+    let file = h.home.path().join("automations/vote/automation.yaml");
+    let text = std::fs::read_to_string(&file).expect("read").replace("log: auto", "log: never");
+    std::fs::write(&file, text).expect("write");
+    h.e.reload();
+    assert_eq!(h.e.remote_refusal(&approve).await, Some(hangar_core::remote::Refusal::Policy));
 }
 
 #[tokio::test]

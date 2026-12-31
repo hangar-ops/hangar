@@ -662,6 +662,13 @@ fn quoted_comma(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_comment_like_line_inside_a_block_scalar_is_content_not_a_comment_kept() {
+        let src = "name: x\nprompt: |\n  # a heading in the prompt\n  text\n  # another\nafter: 1\n";
+        let out = super::set_top_entry(src, "prompt", None, &[]);
+        assert_eq!(out, "name: x\nafter: 1\n", "{out}");
+    }
+
+    #[test]
     fn the_tags_a_file_holds_are_read_from_its_text() {
         assert_eq!(current_tags("name: x\ntags: [B, a, b]\n", false), Some(vec!["b".into(), "a".into()]));
         assert_eq!(current_tags("name: x\ntags:\n  - one\n  - two # note\nother: 1\n", false), Some(vec!["one".into(), "two".into()]));

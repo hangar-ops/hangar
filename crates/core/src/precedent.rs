@@ -199,6 +199,19 @@ pub fn pick(candidates: Vec<Precedent>, situation: &str, title: &str, case_id: O
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_title_slot_replaces_the_weakest_pick_when_three_others_score_higher() {
+        let many = vec![
+            p(Kind::Rejected, 1, "alpha beta gamma delta", None),
+            p(Kind::Rejected, 2, "alpha beta gamma epsilon", None),
+            p(Kind::Rejected, 3, "alpha beta gamma zeta", None),
+            p(Kind::Rejected, 4, "theta iota", None),
+        ];
+        let got = pick(many, "alpha beta gamma delta epsilon zeta theta iota", "theta iota", None, "");
+        assert_eq!(got.len(), MAX, "{got:?}");
+        assert!(got.iter().any(|x| x.situation == "theta iota"), "the best title match keeps a slot: {got:?}");
+    }
+
     use super::*;
 
     fn p(kind: Kind, days_ago: i64, situation: &str, case: Option<&str>) -> Precedent {

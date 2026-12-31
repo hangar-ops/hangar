@@ -257,3 +257,14 @@ async fn more_things_that_cannot_be_exported_are_refused_by_name() {
         e.export_automation("review", &ExportOptions::default(), Some(&t.path().join("nope/dir/x.yaml"))).await.expect_err("no folder");
     assert!(matches!(err, EngineError::Io(_)), "{err:?}");
 }
+
+/// #108 IM-F03: a file too long to be read whole is refused as `size`, by its name, in the preview and in the export.
+#[tokio::test]
+async fn a_file_too_long_to_read_whole_refuses_the_export_by_name() {
+    let (t, e) = home();
+    write(t.path(), "automations/review/notes.md", &"a line of notes\n".repeat(20_000));
+    let (kind, message) = refusal(&e, "notes.md");
+    assert_eq!(kind, "size", "{message}");
+    assert!(message.contains("notes.md"), "{message}");
+    assert!(matches!(e.export_automation("review", &ExportOptions::default(), None).await, Err(EngineError::Refused { kind: "size", .. })));
+}

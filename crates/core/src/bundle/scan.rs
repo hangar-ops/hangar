@@ -638,6 +638,11 @@ pub fn scan_name(file: &str) -> Option<Finding> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_continuation_at_the_end_of_the_text_is_still_a_line() {
+        assert_eq!(logical_lines("a \\\nb \\"), vec![(1, "a  b  ".to_string())], "joined, and kept though no line follows");
+    }
+
     use super::*;
 
     fn rules(text: &str) -> Vec<(&'static str, bool)> {
