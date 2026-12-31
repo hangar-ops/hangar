@@ -74,7 +74,7 @@ gh attestation verify install.sh --repo hangar-ops/hangar --bundle install.sh.si
   --signer-workflow hangar-ops/hangar/.github/workflows/release.yml --source-ref refs/tags/v0.2.0
 ```
 
-What it does not cover: anyone who can push a `v*` tag can release with an edited `release.yml`, and the attestation would still name that workflow. Restrict who can create `v*` tags with a tag ruleset (below).
+What it does not cover: anyone who can push a `v*` tag can release with an edited `release.yml`, and the attestation would still name that workflow. The `Release tags` ruleset limits who that is: it refuses creating, moving or deleting a `v*` tag to everyone except repository admins, its only bypass. A release is therefore cut by an admin pushing the tag; without that bypass nobody, the owner included, could push one.
 
 ### First public release: checklist
 
