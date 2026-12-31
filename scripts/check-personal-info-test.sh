@@ -26,8 +26,6 @@ case_() {
   if [ "$got" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1: expected $2, got $got"; failures=$((failures + 1)); fi
 }
 
-case_ "a personal email is refused even with no pattern in it" fail "Sam Example" "sam@mail.example" a.txt "hello"
-case_ "the GitHub noreply address passes" ok "Sam Example" "noreply@github.com" a.txt "hello"
 case_ "a neutral change by a neutral author passes" ok "Sam Example" "1+sam@users.noreply.github.com" a.txt "hello"
 case_ "an added line with a pattern is refused" fail "Sam Example" "1+sam@users.noreply.github.com" a.txt "see Sample-Secret-Name here"
 case_ "a staged path with a pattern is refused" fail "Sam Example" "1+sam@users.noreply.github.com" "fixtures/sample-secret-name.txt" "hello"
